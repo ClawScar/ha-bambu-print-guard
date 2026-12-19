@@ -1,0 +1,13 @@
+{
+  "domain": "bambu_print_guard",
+  "name": "Bambu Print Guard",
+  "codeowners": ["@ClawScar"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/ClawScar/ha-bambu-print-guard",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/ClawScar/ha-bambu-print-guard/issues",
+  "requirements": ["numpy", "Pillow", "scipy"],
+  "version": "0.1.0"
+}
