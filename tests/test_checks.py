@@ -81,6 +81,20 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(tp.objects, {11: "tower", 12: "post"})
         self.assertEqual(set(np.unique(tp.obj)), set((11, 12)))
 
+    def test_objects_without_names_are_not_named_after_a_feature(self):
+        # Bambu Studio for its own printers writes only "start printing object, unique
+        # label id: N", with no "printing object <name>" comment before it.
+        text = "; FEATURE: Bottom surface\n; start printing object, unique label id: 7\n"
+        text += "; FEATURE: Outer wall\nG1 X0 Y0\n; stop printing object, unique label id: 7\n"
+        text += "; start printing object, unique label id: 9\nG1 X10 Y0\n"
+        text += "; stop printing object, unique label id: 9\n"
+        tp = toolpath.parse(text)
+        self.assertEqual(tp.objects, {7: "Objekt 7", 9: "Objekt 9"})
+        # A name comment still wins, for OrcaSlicer and other printers.
+        text = "; FEATURE: Bottom surface\n; printing object ring.stl id:7 copy 0\n"
+        text += "; start printing object, unique label id: 7\nG1 X0 Y0\n"
+        self.assertEqual(toolpath.parse(text).objects, {7: "ring"})
+
     def test_copies_are_numbered(self):
         self.assertEqual(toolpath.plain_names({1: "a.stl", 2: "a.stl", 3: "b"}),
                          {1: "a", 2: "a 2", 3: "b"})

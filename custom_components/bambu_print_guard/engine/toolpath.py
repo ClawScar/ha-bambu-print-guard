@@ -20,7 +20,8 @@ import numpy as np
 
 ARC_CHORD = 0.5  # longest chord, in mm, when an arc is split into straight segments
 WORD = re.compile(r"([A-Z])([-+]?[0-9]*\.?[0-9]+)")
-OBJECT = re.compile(r"printing object (.*) id:\d+ copy \d+")
+OBJECT = re.compile(r"printing object (.*) id:(\d+) copy \d+")
+OBJECT_PLAIN = re.compile(r"printing object (.+)")
 LABEL_START = "start printing object, unique label id:"
 LABEL_STOP = "stop printing object, unique label id:"
 TOOL = re.compile(r"T(\d+)")  # T0 to T254 pick a filament; T255 unloads, T1000 is a routine
@@ -107,7 +108,7 @@ def parse(text):
     abs_xyz, abs_e, e_pos = True, False, 0.0
     layer, feat, width, height = 0, 0, 0.4, 0.2
     in_config, z_height = False, 0.0
-    objects, name, obj, tool = {}, "object", -1, 0
+    objects, obj_name, obj, tool = {}, None, -1, 0
 
     def add(xa, ya, xb, yb, zz):
         cols["x0"].append(xa)
@@ -136,10 +137,10 @@ def parse(text):
                 k, v = c.split(" = ", 1)
                 settings[k.strip()] = v.strip()
             elif c.startswith("FEATURE:"):
-                name = c[8:].strip()
-                if name not in features:
-                    features.append(name)
-                feat = features.index(name)
+                fname = c[8:].strip()
+                if fname not in features:
+                    features.append(fname)
+                feat = features.index(fname)
             elif c.startswith("LINE_WIDTH:"):
                 width = float(c[11:])
             elif c.startswith("LAYER_HEIGHT:"):
@@ -151,11 +152,16 @@ def parse(text):
                 layer_z[layer] = z_height
             elif c.startswith(LABEL_START):
                 obj = int(c.rsplit(":", 1)[1])
-                objects.setdefault(obj, name)
+                # Bambu Studio writes no object name for its own printers, only the label
+                # ID. Use a neutral name then, never the last feature's name.
+                objects.setdefault(obj, obj_name or f"Objekt {obj}")
             elif c.startswith(LABEL_STOP):
                 obj = -1
-            elif OBJECT.match(c):
-                name = OBJECT.match(c).group(1)
+            elif (match := OBJECT.match(c)) is not None:
+                obj_name = match.group(1)
+                objects.setdefault(int(match.group(2)), obj_name)
+            elif (match := OBJECT_PLAIN.match(c)) is not None:
+                obj_name = match.group(1)
             continue
         code = line.split(";", 1)[0].strip()
         if not code:
