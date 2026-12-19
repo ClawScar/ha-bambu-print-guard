@@ -51,6 +51,6 @@ jobs:
       - name: Install Home Assistant and the test harness
         run: |
           python -m pip install --upgrade pip
-          pip install --retries 3 --timeout 30 "homeassistant==2025.1.4" "pytest-homeassistant-custom-component==0.13.205"
+          pip install --retries 3 --timeout 30 "homeassistant==2025.1.4" "pytest-homeassistant-custom-component==0.13.205" numpy scipy Pillow
       - name: Home Assistant tests
         run: "python -m pytest -q tests/test_ha_setup.py tests/test_manager_ha.py -p no:cacheprovider"
