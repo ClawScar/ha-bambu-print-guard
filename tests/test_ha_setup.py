@@ -131,6 +131,14 @@ async def test_setup_entities_options_and_unload(hass, fakes):
         result["flow_id"], user_input={"next_step_id": "settings"}
     )
     assert result["type"] == FlowResultType.FORM and result["step_id"] == "settings"
+    notify_field = next(
+        key
+        for key in result["data_schema"].schema
+        if getattr(key, "schema", key) == CONF_NOTIFY_SERVICE
+    )
+    notify_selector = result["data_schema"].schema[notify_field]
+    assert "notify.mobile_app_test" in notify_selector.config["options"]
+    assert notify_selector.config["custom_value"] is True
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], user_input={CONF_NOTIFY_SERVICE: "notify.mobile_app_test"}
     )
@@ -153,6 +161,14 @@ async def test_config_flow_user(hass, monkeypatch, fakes):
 
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     assert result["type"] == FlowResultType.FORM
+    notify_field = next(
+        key
+        for key in result["data_schema"].schema
+        if getattr(key, "schema", key) == CONF_NOTIFY_SERVICE
+    )
+    notify_selector = result["data_schema"].schema[notify_field]
+    assert "notify.mobile_app_test" in notify_selector.config["options"]
+    assert notify_selector.config["custom_value"] is True
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         user_input={

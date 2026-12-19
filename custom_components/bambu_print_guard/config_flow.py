@@ -36,6 +36,27 @@ def _normalize_service(value: str | None) -> str:
     return name
 
 
+def _notify_selector(hass, current: str | None = ""):
+    """Dropdown of existing notify services; typing another name stays allowed."""
+    names = sorted(hass.services.async_services().get("notify", {}))
+    options = [f"notify.{name}" for name in names]
+    value = (current or "").strip()
+    if value:
+        full = value if value.startswith("notify.") else f"notify.{value}"
+        if full not in options:
+            options.append(full)
+        value = full
+    if not options:
+        return selector.TextSelector()
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=options,
+            custom_value=True,
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
 class BambuPrintGuardConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Add a Bambu Lab P1S in cloud mode."""
 
@@ -80,7 +101,9 @@ class BambuPrintGuardConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(
                     CONF_NOTIFY_SERVICE,
                     default=(user_input or {}).get(CONF_NOTIFY_SERVICE, ""),
-                ): str,
+                ): _notify_selector(
+                    self.hass, (user_input or {}).get(CONF_NOTIFY_SERVICE, "")
+                ),
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
@@ -146,7 +169,12 @@ class BambuPrintGuardOptionsFlow(config_entries.OptionsFlow):
                     default=(user_input or {}).get(
                         CONF_NOTIFY_SERVICE, current.get(CONF_NOTIFY_SERVICE, "")
                     ),
-                ): str,
+                ): _notify_selector(
+                    self.hass,
+                    (user_input or {}).get(
+                        CONF_NOTIFY_SERVICE, current.get(CONF_NOTIFY_SERVICE, "")
+                    ),
+                ),
                 vol.Optional(
                     CONF_CAMERA_ENTITY,
                     default=(user_input or {}).get(
