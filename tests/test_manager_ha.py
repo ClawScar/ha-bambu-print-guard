@@ -189,7 +189,9 @@ def test_part_failure_alerts_without_pausing(tmp_path, socket_enabled):
             await wait_for(lambda: coord.data and coord.data["verdict"] == "watching",
                            what="checks ready")
             assert coord.data["source"] == "ftp"
-            assert coord.data["calibration"]["mode"] == "parts_only"
+            assert coord.data["calibration"]["mode"] == "full"
+            assert coord.data["calibration"]["toolhead"] == "builtin"
+            assert coord.data["calibration"]["plates"] == "online"
             there.state.update(gcode_state="RUNNING", stg_cur=0, layer_num=100)
             there.change(gcode_state="RUNNING", stg_cur=0, layer_num=100)
             # Wait until the post has been judged well at least 8 times.
@@ -333,7 +335,37 @@ def test_cloud_link_fallback_when_ftp_has_no_file(tmp_path, monkeypatch, socket_
             assert "https://" not in repr(coord.data) and "secret" not in repr(coord.data)
             assert there.heard == []
         finally:
-            await asyncio.get_running_loop().run_in_executor(None, mgr.stop)
+            await asyncio.get_running_loop().run_in_executor(None, stop)
             there.stop()
+
+    asyncio.run(scenario())
+
+
+def test_calibration_capture_saves_stills_and_report(tmp_path):
+    """The armed calibration capture keeps at most eight stills with metadata."""
+    async def scenario():
+        from PIL import Image
+
+        hass = FakeHass()
+        entry = SimpleNamespace(entry_id="cap1", data={}, options={})
+        mgr = manager.PrintGuardManager(
+            hass, entry, FakeCoordinator(), host="127.0.0.1", serial=stand_in.SERIAL,
+            access_code=stand_in.CODE, notify_service="", base_dir=tmp_path,
+        )
+        session = manager.PrintSession(task="Two posts", started=0.0)
+        session.capture_dir = tmp_path / "capture" / "run1"
+        session.checks = SimpleNamespace(_alignments=[], alignment=None)
+        look = SimpleNamespace(image=Image.new("RGB", (32, 18), (90, 90, 90)), layer=12,
+                               time=1.0, scores={"post": 0.92})
+        for _ in range(10):
+            mgr._capture_look(session, look, {"offset_x": 0.0, "offset_y": 0.0})
+        assert session.captured == 8
+        assert len(list((session.capture_dir).glob("still_*.jpg"))) == 8
+        mgr._finish_capture(session)
+        import json
+        report = json.loads((session.capture_dir / "report.json").read_text())
+        assert report["task"] == "Two posts" and report["stills"] == 8
+        lines = (session.capture_dir / "captures.jsonl").read_text().strip().splitlines()
+        assert len(lines) == 8 and json.loads(lines[0])["layer"] == 12
 
     asyncio.run(scenario())
