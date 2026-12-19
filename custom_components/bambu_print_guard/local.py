@@ -219,6 +219,9 @@ class Reports(Service):
             if p.get("command") == "push_status":
                 if p.get("print_error") and p["print_error"] != self.state.get("print_error"):
                     self.state["error_since"] = time.monotonic()
+                if "layer_num" in p and p["layer_num"] != self.state.get("layer_num"):
+                    # When the printer reports a new layer, its path starts about now.
+                    self.state["layer_since"] = time.monotonic()
                 self.state.update(p)
                 if "gcode_state" in self.state:
                     self.up.set()
@@ -390,11 +393,13 @@ class Printer:
         ]
         fun = s.get("fun")
         task = s.get("subtask_name") or Path(s.get("gcode_file") or "a print").name
+        since = s.get("layer_since")
         return dict(
             status=status,
             stage=stage,
             layer=s.get("layer_num"),
             layers=s.get("total_layer_num"),
+            layer_age=max(0.0, time.monotonic() - since) if since is not None else None,
             task=task,
             subtask_name=s.get("subtask_name") or "",
             gcode_file=s.get("gcode_file") or "",
