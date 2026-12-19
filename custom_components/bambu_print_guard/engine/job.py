@@ -1,5 +1,6 @@
 """A print job as the camera should see it, part by part: which pixels each object on the
-plate should cover at a layer, and which outline edges it should show."""
+plate should cover at a layer, and which outline edges it should show.
+"""
 import dataclasses
 import math
 
