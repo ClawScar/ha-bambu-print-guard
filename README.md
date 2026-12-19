@@ -176,21 +176,73 @@ action:
 
 ## Grenzen
 
-- **Nur P1S** mit 1280×720-Kamera; andere Modelle sind nicht getestet.
-- **Kein Pause/Stop** aus Home Assistant (im Cloud-Modus blockiert die Firmware
-  lokale Steuerbefehle). Nach einem Alarm im Bambu Handy pausieren oder abbrechen.
+### Teststand
+
+- **Kein Test auf echtem P1S:** Die Prüfung mit Kalibrierung, Kamera-Abgleich,
+  Online-Druckbett und Alarmen wurde nicht an einem echten P1S durchgeführt. Diese
+  Cloud-Umgebung hat keinen Zugang zum lokalen Netz des Druckers.
+- Alle automatischen Tests laufen mit simuliertem Drucker, aufgezeichneten
+  G-Code-Dateien und selbst erzeugten Bildern. Die eingebauten Masken und der
+  Kamera-Abgleich sind aus dem eingebauten Kameramodell abgeleitet.
+- Vor dem Einsatz bitte zuerst einen echten Druck mit **Kalibrierbilder aufnehmen**
+  laufen lassen. Danach den Status und den Abgleich prüfen. Erst danach Alarme als
+  zuverlässig ansehen.
+
+### Kalibrierung und Druckkopf
+
+- Das eingebaute Kameramodell stammt von einem P1S aus dem Originalprojekt. Andere
+  Kamera-Positionen, Linsen oder Firmware können abweichen.
+- Die Druckkopf-Form ist gemessen und etwa 1 mm größer als das Original. Die Maske
+  wird aus G-Code, Schicht und Kamerazeit berechnet. Fehlt die Zeit seit dem
+  Schichtwechsel, wird die ganze Schicht maskiert. Dann werden weniger Teile
+  geprüft.
+- Eigene Dateien unter `/config/bambu_print_guard/` (`camera.json`,
+  `toolhead-library.npz`) werden nicht automatisch auf Plausibilität geprüft.
 - Die ersten **10 Schichten** werden nicht bewertet; während einer Pause und während
   eines Filamentwechsels ebenfalls nicht.
-- Die Prüfung „Filament an falscher Stelle“ braucht **helles Filament** (getestet mit
-  Weiß auf strukturierter Platte). Das leere Druckbett lernt die Integration selbst.
-- Ein Cloud-Link ist nur etwa **eine Stunde** gültig. Wird die Integration erst während
-  eines laufenden Cloud-Drucks gestartet, fehlt die Bestätigung des Druckstarts; dann
-  muss die Datei per FTP auf der Karte liegen.
-- **Teststand:** Die Einheitstests laufen mit simuliertem Drucker, aufgezeichneten
-  G-Code-Dateien und selbst erzeugten Bildern. Die eingebauten P1S-Masken und der
-  automatische Kamera-Abgleich sind aus dem eingebauten Kameramodell abgeleitet. Auf
-  einem echten P1S und in einer echten Home-Assistant-Installation wurde die Integration
-  noch nicht ausprobiert.
+
+### Kamera-Abgleich
+
+- Der Abgleich wird nur bei gültigen Prüfbildern 12, 30 und 60 gemessen. Dafür
+  müssen genug erwartete Umrisse sichtbar sein (mindestens 12 Randpunkte mit
+  Kontrast). Sonst bleibt der Wert leer.
+- „In Ordnung“ gilt bei einem Versatz bis 5 Pixel und einem Wert ab 0,5. Ob diese
+  Grenzen und das Vorzeichen des Versatzes auf einem echten P1S stimmen, ist nicht
+  geprüft.
+- Der Versatz wird **nicht automatisch** übernommen. Jedes Übernehmen in den
+  Optionen addiert den Wert erneut auf `shift_u`/`shift_v` in `camera.json`. Bei
+  Bedarf die Datei sichern oder löschen und neu messen.
+
+### Online-Druckbett
+
+- Das leere Druckbett wird nur während des laufenden Drucks gelernt. Es wird
+  **nicht gespeichert** und beginnt bei jedem Druck neu.
+- Für die Helligkeitsanpassung werden sichtbare Wände der Kammer mit mittlerer
+  Helligkeit gebraucht. Verdeckt der Druckkopf zu viele Wandpixel, fehlt die
+  Grenze für dieses Bild.
+- Die Prüfung „Filament an falscher Stelle“ braucht **helles Filament** (getestet
+  mit Weiß auf strukturierter Platte). Dunkles Filament, starke Reflexionen,
+  wechselndes Licht oder Schatten können Fehlalarme auslösen oder Filament
+  übersehen. Für andere Filamente und Plattentypen ist das nicht geprüft.
+- Eigene Leerplatten-Dateien unter `plates/<Typ>.npz` sind weiter möglich und
+  müssen zum Plattentyp im G-Code passen.
+
+### Alarme
+
+- **Kein Pause/Stop:** Die Integration sendet keine Steuerbefehle an den Drucker.
+  Nach einem Alarm im Bambu Handy pausieren oder abbrechen.
+- Die Zustellung über die Companion-App hängt vom eingetragenen Notify-Dienst ab.
+  Das Alarmbild muss vom Handy erreichbar sein. Die interne Benachrichtigung und
+  das Ereignis `bambu_print_guard_alert` funktionieren auch ohne Companion-App.
+- Alarmbild (`/bambu_print_guard/latest.jpg`), Kalibrierpaket
+  (`/bambu_print_guard/calibration.zip`) und Kalibrieraufnahmen werden von Home
+  Assistant **ohne Anmeldung** im lokalen Netz ausgeliefert. Das Kalibrierpaket
+  enthält Kamerabilder. Wer das nicht möchte, sollte diese Pfade im Netz sperren
+  oder die Aufnahme nicht nutzen.
+- Ein Cloud-Link ist nur etwa **eine Stunde** gültig. Wird die Integration erst
+  während eines laufenden Cloud-Drucks gestartet, fehlt die Bestätigung des
+  Druckstarts; dann muss die Datei per FTP auf der Karte liegen.
+- **Nur P1S** mit 1280×720-Kamera; andere Modelle sind nicht getestet.
 
 ## Entwicklung und Tests
 
