@@ -1,2 +1,190 @@
-# ha-bambu-print-guard
-Automatische Drucküberwachung für den Bambu Lab P1S in Home Assistant – holt den G-Code selbst, prüft Teile und Filament ohne KI und meldet Fehler per Companion-App.
+# Bambu Print Guard
+
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2025.1%2B-41B883?style=for-the-badge&logo=homeassistant&logoColor=white)](https://www.home-assistant.io)
+[![HACS](https://img.shields.io/badge/HACS-Custom-orange?style=for-the-badge&logo=homeassistantcommunitystore&logoColor=white)](https://github.com/ClawScar/ha-bambu-print-guard)
+[![License](https://img.shields.io/github/license/ClawScar/ha-bambu-print-guard?style=for-the-badge&label=license&color=green)](LICENSE)
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ClawScar&repository=ha-bambu-print-guard&category=integration)
+
+Kostenlose Home-Assistant-Integration für den **Bambu Lab P1S im Cloud-Modus**. Sie holt
+den G-Code eines Druckauftrags **automatisch** – ohne manuelles Kopieren, ohne KI und
+ohne Abo – und meldet mögliche Druckfehler über die Home-Assistant-Companion-App.
+
+Die Prüfung stammt aus dem Open-Source-Projekt
+[3d-print-monitor](https://github.com/kdmukAI-bot/3d-print-monitor) (MIT-Lizenz, ohne
+KI-Review). Der P1S fährt das Bett nur in Z und den Druckkopf nur in X/Y. Darum bleibt
+die gedruckte Schicht immer an derselben Stelle im Kamerabild. Aus dem G-Code wird
+gezeichnet, wie das Teil aussehen müsste, und mit dem Kamerabild verglichen:
+
+- **Steht jedes Teil noch?** Anteil der erwarteten Umrisse, der im Bild zu sehen ist.
+- **Liegt Filament an einer falschen Stelle?** Abweichung vom gelernten leeren Druckbett.
+
+Die Integration **pausiert oder stoppt den Druck nicht**. Sie alarmiert nur.
+
+## Automatischer G-Code-Abruf im Cloud-Modus
+
+Der Drucker bleibt in Bambu Handy und Bambu Studio normal nutzbar. Für den Wächter sind
+keine Zugangsdaten zum Bambu-Konto nötig:
+
+1. **Lokales MQTT (Port 8883)** mit Benutzer `bblp` und dem **Zugangscode** des Druckers
+   (Bildschirm → Netzwerkeinstellungen). Der Drucker meldet darüber Status, Schicht,
+   Fehlercodes und – bei einem Cloud-Druck – die Bestätigung des `project_file`-Befehls
+   mit Dateiname, MD5 und Download-Link.
+2. **Lokales FTPS (Port 990)**, ebenfalls mit `bblp` und Zugangscode. Das wird auch im
+   Cloud-Modus vom Drucker angeboten. Die Datei liegt auf der microSD-Karte im
+   Hauptordner oder in `/cache`, meist als `<Job>.gcode.3mf` oder `<Job>.3mf`. Die
+   Integration probiert beide Ordner und übliche Namen, vergleicht die Schichtzahl mit
+   der des Druckers und sucht bei abweichender Schreibweise zusätzlich per Ordnerliste.
+3. **Cloud-Link als Rückfallebene**, falls per FTP keine passende Datei zu finden ist.
+   Der Link ist eine presignte `https://`-Adresse (kein Login), etwa eine Stunde gültig.
+   Die Integration prüft Ablaufzeit, MD5 und Schichtzahl. Der Link wird **nie** in Logs
+   oder Sensoren geschrieben.
+
+Kommt beides nicht rechtzeitig (standardmäßig 10 Minuten ab Druckstart), bleibt der
+Status auf **Kein G-Code**; die Überwachung ist für diesen Druck dann blind.
+
+## Voraussetzungen
+
+- Home Assistant 2025.1 oder neuer, HACS empfohlen
+- Bambu Lab **P1S** mit microSD-Karte (ab Werk), Drucker und Home Assistant im selben
+  Netzwerk; Ports **8883**, **990** und **6000** erreichbar
+- Drucker im Cloud-Modus (nicht LAN-Only, kein Entwicklermodus nötig)
+- Python-Pakete `numpy`, `Pillow`, `scipy` – Home Assistant installiert sie beim
+  Einrichten automatisch aus `manifest.json`
+- Für Alarme auf dem Handy: Home-Assistant-Companion-App
+
+> **Kamera:** Die Kamera darf in Home Assistant rund um die Uhr angezeigt werden. Der
+> Wächter nutzt bevorzugt das Kamerabild einer vorhandenen Kamera-Entität des Druckers –
+> etwa von `ha-bambulab` – und öffnet dann **keine eigene Kamerastream-Verbindung**. Die
+> `ha-bambulab`-Kamera-Entität des Druckers wird automatisch erkannt; unter
+> **Konfigurieren** kann eine andere Kamera-Entität eingetragen werden. Ist keine Entität
+> vorhanden oder liefert sie kein Bild, öffnet der Wächter eine eigene Verbindung auf
+> Port 6000. Der P1S bedient zwei Verbindungen gleichzeitig; die Daueranzeige in
+> `ha-bambulab` kann also weiterlaufen.
+
+## Installation mit HACS
+
+1. HACS → Integrationen → drei Punkte → **Benutzerdefinierte Repositories** →
+   `https://github.com/ClawScar/ha-bambu-print-guard` eintragen, Kategorie
+   **Integration** → Hinzufügen.
+2. **Bambu Print Guard** installieren, Home Assistant neu starten.
+3. Einstellungen → Geräte & Dienste → **Integration hinzufügen** → *Bambu Print Guard*.
+
+Ohne HACS: Ordner `custom_components/bambu_print_guard` in den HA-Konfigurationsordner
+kopieren und neu starten.
+
+### Felder beim Einrichten
+
+| Feld | Bedeutung |
+|---|---|
+| IP-Adresse | Adresse des Druckers im Netzwerk (im Router fest reservieren) |
+| Seriennummer | Vom Druckerbildschirm oder Rückseite; das Druckerzertifikat muss darauf ausgestellt sein |
+| Zugangscode | Vom Druckerbildschirm unter Netzwerkeinstellungen |
+| Benachrichtigungsdienst | Optional, z. B. `mobile_app_dein_telefon` (Companion-App) |
+
+Der Zugangscode ändert sich, wenn du am Drucker in den LAN-Only-Modus und zurück
+wechselst. Dann unter **Konfigurieren** einen neuen Zugangscode eintragen.
+
+Unter **Konfigurieren** lassen sich außerdem der Benachrichtigungsdienst und optional
+eine **Kamera-Entität** ändern. Bleibt das Kamera-Feld leer, wird die
+`ha-bambulab`-Kamera-Entität des Druckers automatisch erkannt und verwendet.
+
+## Kalibrierung (für zuverlässige Prüfungen)
+
+Der Prüfkern braucht die Kalibrierdaten **deines** Druckers. Lege sie unter
+`/config/bambu_print_guard/` ab (Pfad im Home-Assistant-Konfigurationsordner):
+
+| Datei | Was | Ohne diese Datei |
+|---|---|---|
+| `camera.json` | Kameramodell des P1S | Eingebautes Modell einer P1S-Kamera wird verwendet; kann bei deinem Gerät einige Pixel daneben liegen |
+| `toolhead-library.npz` | Bibliothek der Druckkopf-Stellungen | Nur **Teil-Prüfung**; die Prüfung „Filament an falscher Stelle“ entfällt, weil der Druckkopf nicht maskiert werden kann |
+| `plates/<Typ>.npz` | Leeres Druckbett je Plattentyp | Schatten des Druckkopfs können Fehlalarme auslösen |
+
+Erzeugt werden sie mit dem Originalprojekt (ca. 4 Stunden Druckerzeit, Anleitung in
+dessen `docs/calibration.md`): Kalibrierdruck mit Pfosten, Leerplatten-Stills, Druckkopf-
+Raster und `toolhead.py build`. Danach die drei Dateien nach
+`/config/bambu_print_guard/` kopieren und die Integration neu laden.
+
+Der Sensor **Status** zeigt unter `calibration`, ob eigenes Kameramodell,
+Druckkopf-Bibliothek und Leerplatten erkannt wurden (`mode: full` oder `parts_only`).
+
+## Entitäten
+
+| Entität | Bedeutung |
+|---|---|
+| `binary_sensor.bambu_print_guard_problem` | An bei Teil umgefallen, Filament an falscher Stelle, Druckerfehler oder wenn G-Code/Prüfung nicht laufen |
+| `sensor.bambu_print_guard_verdict` | Status: `idle`, `starting`, `downloading_gcode`, `watching`, `part_failed`, `filament_out_of_place`, `printer_error`, `gcode_unavailable`, `finished`, `print_failed`, `error` |
+| `sensor.bambu_print_guard_lowest_part_score` | Niedrigster Teilwert in Prozent (Anteil sichtbarer Umrisse) |
+| `sensor.bambu_print_guard_g_code_source` | `ftp`, `cloud` oder `none` |
+
+Attribute am Status-Sensor: `task`, `layer`, `layers`, `failed_parts`, `part_scores`,
+`filament_out_of_place`, `gcode_source`, `calibration`, `last_alert`.
+
+## Alarme
+
+Bei jedem Alarm passiert Folgendes:
+
+1. **Interne Benachrichtigung** in Home Assistant (`persistent_notification`).
+2. **Companion-App**: Falls ein Notify-Dienst eingetragen ist, wird
+   `notify.<dienst>` mit Titel, Text und – wenn vorhanden – einem Alarmbild aufgerufen
+   (`data.image: /bambu_print_guard/latest.jpg`, aufgenommenes Kamerabild mit grünen
+   Soll-Umrissen und roten Markierungen). Das Bild ist auch ohne Anmeldung unter
+   `http://<home-assistant>:8123/bambu_print_guard/latest.jpg` abrufbar; wer das nicht
+   möchte, kann den Dienst leer lassen.
+3. **Ereignis** `bambu_print_guard_alert` mit `type`, `title`, `message`, `task`,
+   `layer`, `layers`, `parts`, `source`, `image`, `time`, `entry_id`.
+
+Ausgelöste Alarmarten: `part_failed` (sofort, je Teil einmal), `filament_out_of_place`
+(höchstens alle 10 Minuten), `printer_error` (je Fehlercode einmal),
+`printer_unreachable` (nach 5 Minuten ohne Drucker während eines Drucks),
+`print_failed`, `error`.
+
+Beispiel-Automation für eigene Wege (z. B. anderes Handy oder Telegram):
+
+```yaml
+alias: Bambu Print Guard Alarm
+trigger:
+  - platform: event
+    event_type: bambu_print_guard_alert
+action:
+  - service: notify.mobile_app_mein_telefon
+    data:
+      title: "{{ trigger.event.data.title }}"
+      message: "{{ trigger.event.data.message }}"
+```
+
+## Grenzen
+
+- **Nur P1S** mit 1280×720-Kamera; andere Modelle sind nicht getestet.
+- **Kein Pause/Stop** aus Home Assistant (im Cloud-Modus blockiert die Firmware
+  lokale Steuerbefehle). Nach einem Alarm im Bambu Handy pausieren oder abbrechen.
+- Die ersten **10 Schichten** werden nicht bewertet; während einer Pause und während
+  eines Filamentwechsels ebenfalls nicht.
+- Die Prüfung „Filament an falscher Stelle“ braucht **helles Filament** (getestet mit
+  Weiß auf strukturierter Platte) und die Leerplatten-Bibliothek deines Plattentyps.
+- Ein Cloud-Link ist nur etwa **eine Stunde** gültig. Wird die Integration erst während
+  eines laufenden Cloud-Drucks gestartet, fehlt die Bestätigung des Druckstarts; dann
+  muss die Datei per FTP auf der Karte liegen.
+- **Teststand:** Die Einheitstests laufen mit simuliertem Drucker, aufgezeichneten
+  G-Code-Dateien und selbst erzeugten Bildern. Auf einem echten P1S und in einer echten
+  Home-Assistant-Installation wurde die Integration noch nicht ausprobiert.
+
+## Entwicklung und Tests
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install numpy scipy Pillow pytest
+.venv/bin/python -m pytest
+```
+
+Die Tests in `tests/` prüfen den G-Code-Abruf (FTP zuerst, Cloud-Link als Rückfallebene,
+Schichtzahl, MD5, Ablaufzeit, keine URL in Fehlermeldungen), die Drucker-Verbindung gegen
+einen simulierten Drucker (MQTT, Projekt-Echo, FTPS, Kamera) und den übernommenen
+Prüfkern aus `3d-print-monitor`. Zusätzlich gibt es Tests mit echtem Home-Assistant-
+Kern (`test_ha_setup.py`, `test_manager_ha.py`): Einrichtung, Entitäten, Konfigurations-
+und Optionsdialog, Kamerabild über eine vorhandene Kamera-Entität ohne eigene
+Kameraverbindung, automatische Erkennung der `ha-bambulab`-Kamera, Alarm ohne Pause und
+Cloud-Link-Rückfallebene. Sie brauchen `pytest-homeassistant-custom-component` und
+werden sonst übersprungen. GitHub Actions prüfen Hassfest, HACS-Validierung und die Tests.
+
+Lizenz: MIT, siehe [LICENSE](LICENSE) und [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
