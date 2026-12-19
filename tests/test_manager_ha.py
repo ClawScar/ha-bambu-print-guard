@@ -46,7 +46,7 @@ def gcode(side=16.0):
                 f"G1 X{a} Y{b} F30000", f"G1 X{a + side} Y{b} E0.5 F6000",
                 f"G1 X{a + side} Y{b + side} E0.5", f"G1 X{a} Y{b + side} E0.5",
                 f"G1 X{a} Y{b} E0.5",
-                f"; stop printing object, unique label id: {label}",
+                "; stop printing object, unique label id: {label}",
             ]
     return "\n".join(out) + "\n"
 
@@ -216,8 +216,13 @@ def test_part_failure_alerts_without_pausing(tmp_path, socket_enabled):
             payload = notify[2]
             assert "post" in payload["message"] and "Teil steht nicht mehr" in payload["message"]
             assert payload["data"]["image"] == "/bambu_print_guard/latest.jpg"
+            assert payload["data"]["clickAction"] == "/bambu_print_guard/latest.html"
             image = tmp_path / "alerts" / "latest.jpg"
             assert image.is_file() and image.read_bytes()[:2] == b"\xff\xd8"
+            page = (tmp_path / "alerts" / "latest.html").read_text(encoding="utf-8")
+            assert "Teil steht nicht mehr: post" in page
+            assert "src=\"latest.jpg\"" in page
+            assert "Bambu Print Guard" in page
             event = next(e for e in hass.bus.events if e[0] == "bambu_print_guard_alert")[1]
             assert event["type"] == "part_failed" and event["parts"] == ["post"]
             assert event["layer"] == 100 and event["task"] == "Two posts"
