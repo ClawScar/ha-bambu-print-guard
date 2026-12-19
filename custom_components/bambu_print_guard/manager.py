@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import threading
 import time
@@ -20,7 +21,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from . import local
-from .const import ALERT_QUIET, ALERT_TITLE, DOMAIN, EVENT_ALERT
+from .const import ALERT_QUIET, ALERT_TITLE, CONF_CALIBRATE_NEXT, DOMAIN, EVENT_ALERT
 from .coordinator import initial_snapshot
 from .fetch import FetchError, read_job_text
 
@@ -73,6 +74,8 @@ class PrintSession:
     min_score: float | None = None
     looks: int = 0
     calibration: dict[str, Any] = field(default_factory=dict)
+    capture_dir: Path | None = None
+    captured: int = 0
     fetch_thread: threading.Thread | None = None
     checks_thread: threading.Thread | None = None
 
@@ -247,14 +250,19 @@ class PrintGuardManager:
     # ------------------------------------------------------------------ snapshots
 
     def _calibration_status(self) -> dict[str, Any]:
+        from .engine.calibration import load_alignment
+
         cam = (self.base_dir / "camera.json").is_file()
         lib = (self.base_dir / "toolhead-library.npz").is_file()
         plates = any((self.base_dir / "plates").glob("*.npz")) if (self.base_dir / "plates").is_dir() else False
+        options = getattr(self.entry, "options", None) or {}
         return {
             "camera": "custom" if cam else "default_p1s",
-            "toolhead_library": lib,
-            "plates_folder": plates,
-            "mode": "full" if lib else "parts_only",
+            "toolhead": "custom" if lib else "builtin",
+            "plates": "custom" if plates else "online",
+            "mode": "full",
+            "alignment": load_alignment(self.base_dir),
+            "calibrate_next": bool(options.get(CONF_CALIBRATE_NEXT, False)),
         }
 
     def _idle_snapshot(self, **overrides: Any) -> dict[str, Any]:
@@ -387,6 +395,15 @@ class PrintGuardManager:
             layer=s.get("layer"),
             calibration=self._calibration_status(),
         )
+        options = getattr(self.entry, "options", None) or {}
+        if options.get(CONF_CALIBRATE_NEXT):
+            try:
+                folder = self.base_dir / "capture" / datetime.now().strftime("%Y%m%d-%H%M%S")
+                folder.mkdir(parents=True, exist_ok=True)
+                session.capture_dir = folder
+                _LOGGER.info("Kalibrieraufnahme aktiv für %s", session.task)
+            except OSError:
+                _LOGGER.exception("Kalibrieraufnahme konnte nicht angelegt werden")
         session.fetch_thread = threading.Thread(
             target=self._fetch_worker, args=(session,), name=f"{DOMAIN}-fetch", daemon=True
         )
@@ -442,6 +459,7 @@ class PrintGuardManager:
             self._session = None
         if session is None:
             return
+        self._finish_capture(session)
         session.stop.set()
         for thread in (session.fetch_thread, session.checks_thread):
             if thread is not None and thread is not threading.current_thread():
@@ -484,6 +502,8 @@ class PrintGuardManager:
         from .engine import Camera, Checks, EmptyPlate, Job
         from .engine import toolhead as toolhead_engine
 
+        from .engine.calibration import load_alignment
+
         text = read_job_text(data)
         cam_path = self.base_dir / "camera.json"
         camera = Camera.load(str(cam_path if cam_path.is_file() else DEFAULT_CAMERA))
@@ -495,10 +515,14 @@ class PrintGuardManager:
         checks = Checks(job, lib, plate)
         info = {
             "camera": "custom" if cam_path.is_file() else "default_p1s",
+            "toolhead": "custom" if lib is not None else "builtin",
+            "plates": "custom" if plate is not None else "online",
+            "pack": "builtin_p1s",
             "toolhead_library": lib is not None,
             "plates_folder": plate is not None,
-            "mode": "full" if lib is not None else "parts_only",
+            "mode": "full",
             "parts": len(job.checked),
+            "alignment": load_alignment(self.base_dir),
         }
         return job, checks, info
 
@@ -591,7 +615,8 @@ class PrintGuardManager:
             try:
                 image = Image.open(io.BytesIO(jpeg)).convert("RGB")
                 look = checks.add(
-                    image, time.time(), s["layer"], s["status"], s["stage"], s.get("skipped") or ()
+                    image, time.time(), s["layer"], s["status"], s["stage"],
+                    s.get("skipped") or (), elapsed=s.get("layer_age"),
                 )
             except Exception as error:
                 with self._lock:
@@ -606,6 +631,62 @@ class PrintGuardManager:
             if look is None or session.stop.is_set():
                 continue
             self._handle_look(session, look, s)
+
+    def _capture_look(self, session: PrintSession, look: Any, align: Any) -> None:
+        """Save a few stills and their metadata when a calibration capture is armed."""
+        if session.capture_dir is None or session.captured >= 8:
+            return
+        try:
+            session.capture_dir.mkdir(parents=True, exist_ok=True)
+            name = f"still_{session.captured:02d}.jpg"
+            look.image.save(session.capture_dir / name, "JPEG", quality=85)
+            record = {
+                "file": name,
+                "layer": look.layer,
+                "time": look.time,
+                "task": session.task,
+                "scores": {k: (None if v is None else round(v * 100, 1))
+                           for k, v in look.scores.items()},
+                "alignment": align,
+            }
+            with open(session.capture_dir / "captures.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            session.captured += 1
+        except OSError:
+            _LOGGER.exception("Kalibrierbild konnte nicht gespeichert werden")
+
+    def _finish_capture(self, session: PrintSession) -> None:
+        if session.capture_dir is None:
+            return
+        alignments = list(getattr(session.checks, "_alignments", []) or [])
+        report = {
+            "task": session.task,
+            "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "stills": session.captured,
+            "alignment": getattr(session.checks, "alignment", None),
+            "measurements": alignments,
+            "note": "Bambu Print Guard calibration capture; export or inspect through the integration options.",
+        }
+        try:
+            (session.capture_dir / "report.json").write_text(
+                json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            _LOGGER.info("Kalibrieraufnahme gespeichert: %s", session.capture_dir)
+        except OSError:
+            _LOGGER.exception("Kalibrierbericht konnte nicht gespeichert werden")
+        options = dict(getattr(self.entry, "options", None) or {})
+        if options.get(CONF_CALIBRATE_NEXT):
+            options[CONF_CALIBRATE_NEXT] = False
+            try:
+                self.hass.loop.call_soon_threadsafe(self._async_reset_calibrate, options)
+            except RuntimeError:
+                pass
+
+    async def _async_reset_calibrate(self, options: dict[str, Any]) -> None:
+        try:
+            self.hass.config_entries.async_update_entry(self.entry, options=options)
+        except Exception:  # entry removed while the print ended
+            _LOGGER.debug("Kalibrierflag konnte nicht zurückgesetzt werden", exc_info=True)
 
     def _handle_look(self, session: PrintSession, look: Any, s: dict[str, Any]) -> None:
         if session.stop.is_set():
@@ -627,6 +708,13 @@ class PrintGuardManager:
             session.looks += 1
             if failed_now:
                 session.alerted_failed.update(failed_now)
+        align = getattr(session.checks, "alignment", None)
+        if align and align != session.calibration.get("alignment"):
+            from .engine.calibration import save_alignment
+
+            session.calibration["alignment"] = align
+            save_alignment(self.base_dir, align)
+        self._capture_look(session, look, align)
         if failed_now:
             self._emit_alert(
                 session, "part_failed",
