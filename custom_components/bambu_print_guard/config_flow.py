@@ -187,7 +187,7 @@ class BambuPrintGuardOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(step_id="settings", data_schema=schema, errors=errors)
 
     def _calibration_summary(self) -> str:
-        from .engine.calibration import load_alignment
+        from .engine.calibration import ALIGN_OK, load_alignment
 
         base = self._base_dir()
         cam = "eigenes Kameramodell" if (base / "camera.json").is_file() else "eingebautes P1S-Modell"
@@ -196,7 +196,12 @@ class BambuPrintGuardOptionsFlow(config_entries.OptionsFlow):
         pl = "eigene Leerplatte" if plates.is_dir() and any(plates.glob("*.npz")) else "lernt selbst"
         align = load_alignment(base)
         if align:
-            state = "in Ordnung" if align.get("ok") else "zu groß"
+            if align.get("ok"):
+                state = "in Ordnung"
+            elif float(align.get("shift", 0) or 0) > ALIGN_OK:
+                state = "zu groß"
+            else:
+                state = "unsicher, zu wenige Umrisse erkannt"
             a = f"letzter Kamera-Abgleich: Versatz {align.get('shift', 0)} px ({state})"
         else:
             a = "Kamera-Abgleich: noch nicht gemessen"
