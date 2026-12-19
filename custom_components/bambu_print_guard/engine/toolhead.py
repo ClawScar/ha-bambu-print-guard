@@ -60,6 +60,7 @@ from . import moves
 from .camera import Camera
 
 LIBRARY = Path.home() / ".local" / "share" / "3d-print-monitor" / "toolhead-library.npz"
+PACK = Path(__file__).resolve().parent.parent / "calibration" / "p1s-toolhead.npz"
 SIZE = (320, 180)  # the library's copies of the stills, a quarter of the frame across
 # The box the bed (and anything printed on it) can occupy, in printer coordinates: the
 # printable area with room for the plate and the bed's frame around it, from the
@@ -291,6 +292,116 @@ class Library:
                 if c > best[0]:
                     best = (c, i, j)
         return best[1], best[2], float(best[0])
+
+
+class DefaultPack:
+    """The bundled P1S pack: projected toolhead masks on a grid over the plate, made from
+    the camera model and the measured body shape, with no camera stills needed."""
+
+    _cache: dict = {}
+
+    def __init__(self, xs, ys, masks, shape):
+        self.xs, self.ys, self.masks, self.shape = xs, ys, masks, shape
+
+    @classmethod
+    def load(cls, path=PACK):
+        key = str(path)
+        if key not in cls._cache:
+            z = np.load(path)
+            h, w = z["shape"]
+            packed = z["masks"]
+            masks = np.unpackbits(packed, axis=1)[:, :h * w].reshape(-1, h, w).astype(bool)
+            cls._cache[key] = cls(z["xs"], z["ys"], masks, (int(w), int(h)))
+        return cls._cache[key]
+
+    def mask(self, places, size=SIZE):
+        out = np.zeros((size[1], size[0]), bool)
+        for x, y in places:
+            ix = int(np.argmin(np.abs(self.xs - x)))
+            iy = int(np.argmin(np.abs(self.ys - y)))
+            out |= self.masks[iy * len(self.xs) + ix].reshape(self.shape[1], self.shape[0])
+        return out
+
+
+class GcodeHead:
+    """The toolhead's mask straight from the G-code and the camera model: the nozzle's
+    path in time says where it can be during the still's exposure, and the measured body
+    shape is projected there. No per-printer toolhead library or calibration run is
+    needed for this part of the checks."""
+
+    BACK = 0.55  # s before the estimated time inside the layer (exposure and timing lag)
+    AHEAD = 0.12  # s after it
+    GROW = 2  # px added around the shape for blur and movement
+
+    def __init__(self, cam, path, pack=True):
+        self.cam, self.path = cam, path
+        self.pack = None
+        if pack:
+            try:
+                self.pack = DefaultPack.load()
+            except Exception:  # no pack in a stripped install: draw directly
+                self.pack = None
+        self._paths: dict = {}
+        self._cache: dict = {}
+
+    def _motion(self, layer, skip):
+        key = layer, tuple(skip)
+        if key not in self._paths:
+            m = self.path.layer(layer, skip)
+            if len(m) < 2:
+                self._paths[key] = (np.zeros((0, 2)), 0.0)
+            else:
+                xy, _ = moves.in_time(m)
+                self._paths[key] = (xy, (len(xy) - 1) * moves.DT)
+        return self._paths[key]
+
+    def places(self, layer, elapsed=None, skip=(), most=24):
+        """Nozzle XY positions the toolhead can occupy during the still's exposure."""
+        xy, total = self._motion(layer, skip)
+        if not len(xy):
+            return []
+        if elapsed is None:  # timing unknown: the whole layer is the safe choice
+            lo, hi = 0.0, total
+        else:
+            t = float(np.clip(elapsed, 0.0, total))
+            lo, hi = max(0.0, t - self.BACK), min(total, t + self.AHEAD)
+            if hi <= lo:
+                lo, hi = max(0.0, t - 0.2), min(total, t + 0.05)
+        n = len(xy)
+        i0 = int(np.floor(lo / moves.DT))
+        i1 = int(np.ceil(hi / moves.DT))
+        i0, i1 = max(0, min(n - 1, i0)), max(0, min(n - 1, i1))
+        if i1 <= i0:
+            idx = [i0]
+        else:
+            step = max(1, int(np.ceil((i1 - i0 + 1) / most)))
+            idx = list(range(i0, i1 + 1, step))
+            if idx[-1] != i1:
+                idx.append(i1)
+        return [tuple(p) for p in xy[idx]]
+
+    def mask(self, layer, elapsed=None, frame=None, skip=()):
+        """Pixels the toolhead may cover at the given layer and time in it, at frame
+        (width, height) or the camera's full size."""
+        frame = tuple(frame or (self.cam.width, self.cam.height))
+        bucket = None if elapsed is None else round(elapsed * 20)
+        key = layer, tuple(skip), bucket, frame
+        if key in self._cache:
+            return self._cache[key]
+        places = self.places(layer, elapsed, skip)
+        if not places:
+            out = np.zeros((frame[1], frame[0]), bool)
+        elif self.pack is not None:
+            small = self.pack.mask(places, SIZE)
+            m = np.asarray(Image.fromarray(small).resize(frame, Image.NEAREST))
+            out = ndi.binary_dilation(m, iterations=self.GROW)
+        else:
+            out = ndi.binary_dilation(
+                silhouette(self.cam, BODY, places, frame), iterations=self.GROW)
+        if len(self._cache) > 24:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[key] = out
+        return out
 
 
 class PathMask:
