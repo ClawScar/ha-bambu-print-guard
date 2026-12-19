@@ -1,6 +1,7 @@
 {
   "domain": "bambu_print_guard",
   "name": "Bambu Print Guard",
+  "categories": ["diy_makers", "computers_network.printers", "sensors"],
   "codeowners": ["@ClawScar"],
   "config_flow": true,
   "dependencies": ["http"],
