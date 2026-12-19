@@ -7,6 +7,7 @@ Companion app notification through the configured ``notify`` service, and as the
 from __future__ import annotations
 
 import asyncio
+import html
 import io
 import json
 import logging
@@ -36,6 +37,7 @@ LAYERS_WAIT = 3.0  # seconds between looks while the printer hasn't reported its
 GONE = 300.0  # seconds without the printer during a print before an alert
 CAMERA_ENTITY_RETRY = 60.0  # seconds before an unusable camera entity is tried again
 ALERT_FILE = "latest.jpg"
+ALERT_PAGE = "latest.html"
 DEFAULT_CAMERA = Path(__file__).resolve().parent / "cameras" / "p1s.json"
 
 KIND_TITLES = {
@@ -746,7 +748,9 @@ class PrintGuardManager:
 
     # ------------------------------------------------------------------ alerts
 
-    def _save_alert_image(self, session: PrintSession, look: Any, title: str) -> str | None:
+    def _save_alert_image(
+        self, session: PrintSession, look: Any, title: str, message: str = ""
+    ) -> str | None:
         if look is None or session.job is None:
             return None
         try:
@@ -758,10 +762,35 @@ class PrintGuardManager:
             tmp = target.with_suffix(".tmp")
             tmp.write_bytes(data)
             tmp.replace(target)
+            self._save_alert_page(title, message)
             return f"/{DOMAIN}/{ALERT_FILE}"
         except Exception:
             _LOGGER.exception("Alarmbild konnte nicht erstellt werden")
             return None
+
+    def _save_alert_page(self, title: str, message: str) -> None:
+        """A small phone page with the full alert text and the alert image."""
+        stamp = datetime.now().astimezone().strftime("%d.%m.%Y %H:%M:%S")
+        page = (
+            "<!doctype html>\n<html lang=\"de\">\n<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            f"<title>{html.escape(title)}</title>\n"
+            "<style>body{margin:0;padding:16px;background:#121212;color:#f0f0f0;"
+            "font-family:system-ui,sans-serif}h1{font-size:1.25em;margin:0 0 10px}"
+            "p{line-height:1.45;white-space:pre-wrap}.time{color:#aaa;font-size:.9em}"
+            "img{width:100%;height:auto;border-radius:8px;margin-top:12px}</style>\n"
+            "</head>\n<body>\n"
+            f"<h1>{html.escape(title)}</h1>\n"
+            f"<p>{html.escape(message)}</p>\n"
+            f"<p class=\"time\">{html.escape(stamp)}</p>\n"
+            f"<img src=\"{ALERT_FILE}\" alt=\"Alarmbild\">\n"
+            "</body>\n</html>\n"
+        )
+        target = self.alerts_dir / ALERT_PAGE
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(page, encoding="utf-8")
+        tmp.replace(target)
 
     def _emit_alert(
         self,
@@ -776,7 +805,7 @@ class PrintGuardManager:
             return
         title = f"{ALERT_TITLE}: {KIND_TITLES.get(kind, 'Hinweis')}"
         alert_look = look if look is not None else getattr(session, "last_look", None)
-        image = self._save_alert_image(session, alert_look, title)
+        image = self._save_alert_image(session, alert_look, title, message)
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
         with self._lock:
             session.last_alert = {"type": kind, "message": message, "time": stamp, "image": image}
@@ -812,13 +841,16 @@ class PrintGuardManager:
     async def _async_alert(
         self, data: dict[str, Any], title: str, message: str, image: str | None
     ) -> None:
+        shown = message
+        if image:
+            shown += f"\n\n![Alarmbild](/{DOMAIN}/{ALERT_FILE})"
         try:
             await self.hass.services.async_call(
                 "persistent_notification",
                 "create",
                 {
                     "title": title,
-                    "message": message,
+                    "message": shown,
                     "notification_id": f"{DOMAIN}_{self.entry.entry_id}",
                 },
                 blocking=False,
@@ -831,6 +863,7 @@ class PrintGuardManager:
                 extra: dict[str, Any] = {"group": DOMAIN}
                 if image:
                     extra["image"] = image
+                    extra["clickAction"] = f"/{DOMAIN}/{ALERT_PAGE}"
                 payload["data"] = extra
                 try:
                     await self.hass.services.async_call(
