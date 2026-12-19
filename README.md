@@ -82,7 +82,7 @@ kopieren und neu starten.
 | Zugangscode | Vom Druckerbildschirm unter Netzwerkeinstellungen |
 | Benachrichtigungsdienst | Optional, z. B. `notify.mobile_app_dein_telefon` (Companion-App); genauso eintragen, wie der Dienst unter Entwicklerwerkzeuge → Aktionen heißt |
 
-Den Benachrichtigungsdienst findest du unter **Entwicklerwerkzeuge → Aktionen**: Suche nach `notify`. Den vollständigen Namen, etwa `notify.mobile_app_dein_telefon`, kannst du mit oder ohne `notify.` eintragen.
+Das Feld zeigt die vorhandenen Notify-Dienste als Auswahlliste an. Du kannst einen Eintrag wählen oder einen anderen Namen frei eintippen. Die Liste findest du auch unter **Entwicklerwerkzeuge → Aktionen** mit der Suche nach `notify`. Ein Name mit oder ohne `notify.` davor wird akzeptiert.
 
 Der Zugangscode ändert sich, wenn du am Drucker in den LAN-Only-Modus und zurück
 wechselst. Dann unter **Konfigurieren** einen neuen Zugangscode eintragen.
