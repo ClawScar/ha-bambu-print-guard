@@ -32,6 +32,13 @@
     "step": {
       "init": {
         "title": "Bambu Print Guard – Optionen",
+        "menu_options": {
+          "settings": "Einstellungen",
+          "calibration": "Kalibrierung"
+        }
+      },
+      "settings": {
+        "title": "Einstellungen",
         "data": {
           "notify_service": "Benachrichtigungsdienst der Companion-App",
           "camera_entity": "Kamera-Entität (optional)",
@@ -42,6 +49,22 @@
           "camera_entity": "Kamera-Entität, die den Drucker bereits anzeigt, zum Beispiel von ha-bambulab. Leer lassen, um die ha-bambulab-Kamera dieses Druckers automatisch zu erkennen. Ohne Entität oder ohne Bild öffnet der Wächter eine eigene Kamerastream-Verbindung auf Port 6000.",
           "access_code": "Leer lassen, um den gespeicherten Zugangscode zu behalten. Nur eintragen, wenn sich der Zugangscode des Druckers geändert hat."
         }
+      },
+      "calibration": {
+        "title": "Kalibrierung",
+        "description": "Aktueller Stand: {status}\n\nDas P1S-Paket (Kameramodell, Druckkopf-Masken aus dem G-Code und ein selbst gelerntes Druckbett) ist eingebaut. Ein Kalibrierdruck ist nicht nötig. Eigene Dateien haben Vorrang.",
+        "data": {
+          "calibrate_next": "Kalibrierbilder beim nächsten Druck aufnehmen",
+          "apply_alignment": "Zuletzt gemessenen Kamera-Versatz übernehmen",
+          "export_pack": "Kalibrierpaket als ZIP exportieren",
+          "import_file": "Kalibrierpaket importieren (ZIP)"
+        },
+        "data_description": {
+          "calibrate_next": "Speichert bis zu acht Stills mit Schicht, Werten und Kamera-Abgleich im Kalibrierordner. Der Schalter geht am Druckende wieder aus.",
+          "apply_alignment": "Addiert den beim letzten Druck gemessenen Versatz in camera.json. Nur nutzen, wenn der Abgleich einen deutlichen Versatz gemeldet hat.",
+          "export_pack": "Schreibt Kamera-, Druckkopf-, Platten-, Abgleich- und Aufnahmedaten in calibration.zip. Die Datei ist unter /bambu_print_guard/calibration.zip erreichbar, wie das Alarmbild.",
+          "import_file": "Entpackt ein zuvor exportiertes Kalibrierpaket nach /config/bambu_print_guard/. Eigene Dateien überschreiben die eingebauten Werte."
+        }
       }
     },
     "error": {
@@ -49,7 +72,10 @@
       "invalid_auth": "Der Drucker hat den Zugangscode abgelehnt.",
       "serial_mismatch": "Das Zertifikat des Druckers ist auf eine andere Seriennummer ausgestellt.",
       "service_not_found": "Diesen Notify-Dienst gibt es nicht.",
-      "camera_not_found": "Diese Kamera-Entität gibt es nicht."
+      "camera_not_found": "Diese Kamera-Entität gibt es nicht.",
+      "no_alignment": "Es wurde noch kein Kamera-Abgleich gemessen. Lass zuerst einen Druck mit Prüfung laufen.",
+      "invalid_pack": "Diese ZIP-Datei ist kein gültiges Kalibrierpaket.",
+      "calibration_failed": "Die Kalibrierdaten konnten nicht geändert werden."
     }
   },
   "entity": {

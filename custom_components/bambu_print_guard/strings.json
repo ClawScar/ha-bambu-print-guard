@@ -32,6 +32,13 @@
     "step": {
       "init": {
         "title": "Bambu Print Guard options",
+        "menu_options": {
+          "settings": "Settings",
+          "calibration": "Calibration"
+        }
+      },
+      "settings": {
+        "title": "Settings",
         "data": {
           "notify_service": "Companion app notification service",
           "camera_entity": "Camera entity (optional)",
@@ -42,6 +49,22 @@
           "camera_entity": "Camera entity that already shows the printer, for example from ha-bambulab. Leave empty to detect the ha-bambulab camera of this printer automatically. If no entity is set or it delivers no image, the guard opens its own camera connection on port 6000.",
           "access_code": "Leave empty to keep the saved access code. Enter a new one only when the printer's access code changed."
         }
+      },
+      "calibration": {
+        "title": "Calibration",
+        "description": "Current status: {status}\n\nThe P1S pack (camera model, toolhead masks from the G-code, and a plate map learned online) is built in, so no calibration run is required. Optional files override it.",
+        "data": {
+          "calibrate_next": "Record calibration stills during the next print",
+          "apply_alignment": "Apply the last measured camera offset",
+          "export_pack": "Export calibration pack as ZIP",
+          "import_file": "Import calibration pack (ZIP)"
+        },
+        "data_description": {
+          "calibrate_next": "Saves up to eight stills with layer, scores and alignment into the calibration folder. The switch turns off again when the print ends.",
+          "apply_alignment": "Adds the camera offset measured during the last print to camera.json. Use this only when the alignment check reported a clear offset.",
+          "export_pack": "Writes camera, toolhead, plate, alignment and capture data to calibration.zip. It is available at /bambu_print_guard/calibration.zip, like the alert image.",
+          "import_file": "Extracts a previously exported calibration pack into /config/bambu_print_guard/. Own files override the built-in defaults."
+        }
       }
     },
     "error": {
@@ -49,7 +72,10 @@
       "invalid_auth": "The printer turned down the access code.",
       "serial_mismatch": "The printer's certificate is made out to another serial number.",
       "service_not_found": "This notify service does not exist.",
-      "camera_not_found": "This camera entity does not exist."
+      "camera_not_found": "This camera entity does not exist.",
+      "no_alignment": "No camera alignment has been measured yet. Let one print run with checks first.",
+      "invalid_pack": "This ZIP is not a valid calibration pack.",
+      "calibration_failed": "The calibration data could not be changed."
     }
   },
   "entity": {
