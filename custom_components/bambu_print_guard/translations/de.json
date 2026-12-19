@@ -1,0 +1,91 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Bambu Print Guard",
+        "description": "Verbinde einen Bambu Lab P1S, der im Bambu-Cloud-Modus bleibt. Der Wächter liest Status und Cloud-Downloadlink über lokales MQTT (Port 8883) und holt den G-Code über lokales FTPS (Port 990), mit dem Cloud-Link als Rückfallebene. Er pausiert oder stoppt Drucke nicht.",
+        "data": {
+          "host": "IP-Adresse des Druckers",
+          "serial": "Seriennummer",
+          "access_code": "Zugangscode",
+          "notify_service": "Benachrichtigungsdienst der Companion-App (optional)"
+        },
+        "data_description": {
+          "host": "Die Adresse des Druckers im Netzwerk. Reservation im Router empfohlen, damit sie sich nicht ändert.",
+          "serial": "Vom Bildschirm des Druckers oder vom Aufkleber auf der Rückseite. Das Zertifikat des Druckers muss darauf ausgestellt sein.",
+          "access_code": "Vom Bildschirm des Druckers unter Netzwerkeinstellungen. Ändert sich beim Wechsel in den LAN-Only-Modus und zurück.",
+          "notify_service": "Der Notify-Dienst der Home-Assistant-Companion-App, zum Beispiel mobile_app_dein_telefon. Leer lassen für nur die interne Benachrichtigung in Home Assistant. Ein Name mit notify. davor wird ebenfalls akzeptiert."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Der Drucker ist über lokales MQTT nicht erreichbar. Prüfe IP-Adresse, gleiches Netzwerk wie Home Assistant und die Ports 8883, 990 und 6000.",
+      "invalid_auth": "Der Drucker hat den Zugangscode abgelehnt.",
+      "serial_mismatch": "Das Zertifikat des Druckers ist auf eine andere Seriennummer ausgestellt.",
+      "service_not_found": "Diesen Notify-Dienst gibt es nicht. Richte zuerst die Companion-App ein, oder lass das Feld leer."
+    },
+    "abort": {
+      "already_configured": "Dieser Drucker ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bambu Print Guard – Optionen",
+        "data": {
+          "notify_service": "Benachrichtigungsdienst der Companion-App",
+          "camera_entity": "Kamera-Entität (optional)",
+          "access_code": "Neuer Zugangscode (optional)"
+        },
+        "data_description": {
+          "notify_service": "Zum Beispiel mobile_app_dein_telefon. Leer lassen für nur die interne Benachrichtigung in Home Assistant.",
+          "camera_entity": "Kamera-Entität, die den Drucker bereits anzeigt, zum Beispiel von ha-bambulab. Leer lassen, um die ha-bambulab-Kamera dieses Druckers automatisch zu erkennen. Ohne Entität oder ohne Bild öffnet der Wächter eine eigene Kamerastream-Verbindung auf Port 6000.",
+          "access_code": "Leer lassen, um den gespeicherten Zugangscode zu behalten. Nur eintragen, wenn sich der Zugangscode des Druckers geändert hat."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Der Drucker ist über lokales MQTT nicht erreichbar.",
+      "invalid_auth": "Der Drucker hat den Zugangscode abgelehnt.",
+      "serial_mismatch": "Das Zertifikat des Druckers ist auf eine andere Seriennummer ausgestellt.",
+      "service_not_found": "Diesen Notify-Dienst gibt es nicht.",
+      "camera_not_found": "Diese Kamera-Entität gibt es nicht."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "problem": {
+        "name": "Fehler erkannt"
+      }
+    },
+    "sensor": {
+      "verdict": {
+        "name": "Status",
+        "state": {
+          "idle": "Bereit",
+          "starting": "Startet",
+          "downloading_gcode": "G-Code wird geladen",
+          "watching": "Überwacht",
+          "part_failed": "Teil umgefallen",
+          "filament_out_of_place": "Filament an falscher Stelle",
+          "printer_error": "Druckerfehler",
+          "gcode_unavailable": "Kein G-Code",
+          "finished": "Fertig",
+          "print_failed": "Druck fehlgeschlagen",
+          "error": "Prüfungsfehler"
+        }
+      },
+      "lowest_score": {
+        "name": "Niedrigster Teilwert"
+      },
+      "gcode_source": {
+        "name": "G-Code-Quelle",
+        "state": {
+          "none": "Keine",
+          "ftp": "Lokales FTP",
+          "cloud": "Cloud-Link"
+        }
+      }
+    }
+  }
+}

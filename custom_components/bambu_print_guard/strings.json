@@ -1,0 +1,91 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Bambu Print Guard",
+        "description": "Connect a Bambu Lab P1S that stays in Bambu cloud mode. The guard reads status and the cloud download link over local MQTT (port 8883) and fetches the G-code over local FTPS (port 990), with the cloud link as a fallback. It does not pause or stop prints.",
+        "data": {
+          "host": "Printer IP address",
+          "serial": "Serial number",
+          "access_code": "Access code",
+          "notify_service": "Companion app notification service (optional)"
+        },
+        "data_description": {
+          "host": "The printer's address on your network. Reserve it in your router so it does not change.",
+          "serial": "From the printer's screen or the label on its back. The printer's certificate must be made out to it.",
+          "access_code": "From the printer's screen under network settings. Changes when you switch to LAN-only mode and back.",
+          "notify_service": "The notify service of the Home Assistant Companion app, for example mobile_app_your_phone. Leave empty for only the persistent notification inside Home Assistant. A name with notify. in front, like notify.mobile_app_your_phone, is accepted too."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the printer over local MQTT. Check the IP address, that Home Assistant is on the same network, and that ports 8883, 990 and 6000 are reachable.",
+      "invalid_auth": "The printer turned down the access code.",
+      "serial_mismatch": "The printer's certificate is made out to another serial number.",
+      "service_not_found": "This notify service does not exist. Set up the Companion app first, or leave the field empty."
+    },
+    "abort": {
+      "already_configured": "This printer is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bambu Print Guard options",
+        "data": {
+          "notify_service": "Companion app notification service",
+          "camera_entity": "Camera entity (optional)",
+          "access_code": "New access code (optional)"
+        },
+        "data_description": {
+          "notify_service": "For example mobile_app_your_phone. Leave empty to use only the persistent notification inside Home Assistant.",
+          "camera_entity": "Camera entity that already shows the printer, for example from ha-bambulab. Leave empty to detect the ha-bambulab camera of this printer automatically. If no entity is set or it delivers no image, the guard opens its own camera connection on port 6000.",
+          "access_code": "Leave empty to keep the saved access code. Enter a new one only when the printer's access code changed."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the printer over local MQTT.",
+      "invalid_auth": "The printer turned down the access code.",
+      "serial_mismatch": "The printer's certificate is made out to another serial number.",
+      "service_not_found": "This notify service does not exist.",
+      "camera_not_found": "This camera entity does not exist."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "problem": {
+        "name": "Problem detected"
+      }
+    },
+    "sensor": {
+      "verdict": {
+        "name": "Status",
+        "state": {
+          "idle": "Idle",
+          "starting": "Starting",
+          "downloading_gcode": "Downloading G-code",
+          "watching": "Watching",
+          "part_failed": "Part fallen over",
+          "filament_out_of_place": "Filament out of place",
+          "printer_error": "Printer error",
+          "gcode_unavailable": "No G-code",
+          "finished": "Finished",
+          "print_failed": "Print failed",
+          "error": "Check error"
+        }
+      },
+      "lowest_score": {
+        "name": "Lowest part score"
+      },
+      "gcode_source": {
+        "name": "G-code source",
+        "state": {
+          "none": "None",
+          "ftp": "Local FTP",
+          "cloud": "Cloud link"
+        }
+      }
+    }
+  }
+}
