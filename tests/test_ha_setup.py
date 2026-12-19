@@ -15,12 +15,15 @@ pytest.importorskip("homeassistant")
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.config_entries import SOURCE_USER  # noqa: E402
+import shutil  # noqa: E402
+from pathlib import Path  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
 
 from custom_components.bambu_print_guard import config_flow, local  # noqa: E402
 from custom_components.bambu_print_guard.const import (  # noqa: E402
     CONF_ACCESS_CODE,
+    CONF_CALIBRATE_NEXT,
     CONF_CAMERA_ENTITY,
     CONF_HOST,
     CONF_NOTIFY_SERVICE,
@@ -41,8 +44,11 @@ def job(layers=LAYERS):
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
+def auto_enable_custom_integrations(hass, enable_custom_integrations):
+    base = Path(hass.config.path(DOMAIN))
+    shutil.rmtree(base, ignore_errors=True)
     yield
+    shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.fixture
@@ -101,7 +107,10 @@ async def test_setup_entities_options_and_unload(hass, fakes):
     verdict = await wait_state(hass, "sensor.bambu_print_guard_verdict", "watching")
     assert verdict.attributes["task"] == "Two posts"
     assert verdict.attributes["gcode_source"] == "ftp"
-    assert verdict.attributes["calibration"]["mode"] == "parts_only"
+    assert verdict.attributes["calibration"]["mode"] == "full"
+    assert verdict.attributes["calibration"]["camera"] == "default_p1s"
+    assert verdict.attributes["calibration"]["toolhead"] == "builtin"
+    assert verdict.attributes["calibration"]["plates"] == "online"
     assert verdict.attributes["connected"] is True
 
     problem = hass.states.get("binary_sensor.bambu_print_guard_problem")
@@ -117,7 +126,11 @@ async def test_setup_entities_options_and_unload(hass, fakes):
 
     hass.services.async_register("notify", "mobile_app_test", dummy_notify)
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] == FlowResultType.FORM
+    assert result["type"] == FlowResultType.MENU and result["step_id"] == "init"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "settings"}
+    )
+    assert result["type"] == FlowResultType.FORM and result["step_id"] == "settings"
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], user_input={CONF_NOTIFY_SERVICE: "notify.mobile_app_test"}
     )
@@ -172,7 +185,10 @@ async def test_options_flow_unknown_camera_entity(hass):
     )
     entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] == FlowResultType.FORM
+    assert result["type"] == FlowResultType.MENU
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "settings"}
+    )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={CONF_NOTIFY_SERVICE: "", CONF_CAMERA_ENTITY: "camera.gibt_es_nicht"},
@@ -235,3 +251,87 @@ async def test_config_flow_wrong_access_code(hass, monkeypatch):
     )
     assert result["type"] == FlowResultType.FORM
     assert result["errors"] == {CONF_ACCESS_CODE: "invalid_auth"}
+
+
+async def test_options_calibration_export_apply_import(hass, tmp_path):
+    """Calibration menu exports, applies the measured offset and imports a pack."""
+    import json
+    import shutil
+    from uuid import uuid4
+
+    base = tmp_path / "bambu_print_guard"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=stand_in.SERIAL,
+        data={CONF_HOST: "127.0.0.1", CONF_SERIAL: stand_in.SERIAL, CONF_ACCESS_CODE: stand_in.CODE},
+        options={},
+    )
+    entry.add_to_hass(hass)
+    base.mkdir(parents=True, exist_ok=True)
+    # Point the config dir path at tmp_path for the flow under test.
+    real_path = hass.config.path
+
+    def fake_path(*parts):
+        if parts and parts[0] == DOMAIN:
+            return str(base.joinpath(*parts[1:]))
+        return real_path(*parts)
+
+    hass.config.path = fake_path
+    try:
+        (base / "alignment.json").write_text(json.dumps({
+            "offset_x": 2.0, "offset_y": -1.0, "shift": 2.24, "ok": True,
+            "time": "2026-01-01T00:00:00", "score": 0.8, "edges": 30,
+        }))
+        (base / "capture" / "run").mkdir(parents=True)
+        (base / "capture" / "run" / "report.json").write_text("{}")
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert result["step_id"] == "init"
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={"next_step_id": "calibration"}
+        )
+        assert result["type"] == FlowResultType.FORM and result["step_id"] == "calibration"
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            user_input={"calibrate_next": True, "apply_alignment": True,
+                        "export_pack": True},
+        )
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_CALIBRATE_NEXT] is True
+        camera = json.loads((base / "camera.json").read_text())
+        # Built-in camera model copied with the measured shift applied.
+        assert camera["shift_u"] == 2.0 and camera["shift_v"] == -1.0
+        pack = base / "alerts" / "calibration.zip"
+        assert pack.is_file()
+        with zipfile.ZipFile(pack) as z:
+            names = set(z.namelist())
+        assert {"camera.json", "alignment.json", "capture/run/report.json"} <= names
+
+        # Import the exported pack through the file_upload UUID path.
+        from homeassistant.components.file_upload import DOMAIN as FILE_UPLOAD, FileUploadData
+
+        if FILE_UPLOAD not in hass.data:
+            hass.data[FILE_UPLOAD] = await FileUploadData.create(hass)
+        upload_data = hass.data[FILE_UPLOAD]
+        upload_id = str(uuid4())
+        folder = upload_data.file_dir(upload_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy(pack, folder / "pack.zip")
+        upload_data.files[upload_id] = "pack.zip"
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={"next_step_id": "calibration"}
+        )
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            user_input={"calibrate_next": False, "apply_alignment": False,
+                        "export_pack": False, "import_file": upload_id},
+        )
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_CALIBRATE_NEXT] is False
+        assert (base / "camera.json").is_file()
+        assert (base / "capture" / "run" / "report.json").is_file()
+    finally:
+        hass.config.path = real_path
+        shutil.rmtree(base, ignore_errors=True)

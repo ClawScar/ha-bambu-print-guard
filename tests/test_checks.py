@@ -72,8 +72,7 @@ class ChecksTest(unittest.TestCase):
 
     def checks(self, plate=None):
         """Checks with no toolhead library, and the toolhead never in the way."""
-        c = Checks(self.job, SimpleNamespace(pos=np.zeros((1, 2)), zone_px=np.zeros((1, 4))),
-                   plate)
+        c = Checks(self.job, None, plate)
         c.toolhead = lambda *a: self.open
         return c
 
@@ -158,7 +157,8 @@ class ChecksTest(unittest.TestCase):
 
     def test_plate_out_of_a_shadow_is_told_from_a_strand(self):
         # (empty plate's stills, a strand, the camera's exposure): reports
-        for known, strand, exposure, reports in ((False, False, 1.0, 1), (True, False, 1.0, 0),
+        for known, strand, exposure, reports in ((False, False, 1.0, 0), (False, True, 1.0, 1),
+                                                 (True, False, 1.0, 0),
                                                  (True, False, 0.6, 0), (True, True, 1.0, 1),
                                                  (True, True, 0.6, 1)):
             c, found = self.checks(self.bright_plate() if known else None), []
