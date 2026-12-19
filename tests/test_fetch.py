@@ -220,3 +220,57 @@ def test_read_job_text_and_layers_in_handle_plain_and_3mf():
     text = fetch.read_job_text(JOB120)
     assert "; total layer number: 120" in text
     assert fetch.read_job_text(b"G1 X1 Y1\n") == "G1 X1 Y1\n"
+
+
+def multi_plate_job(plates):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for number, layers in plates.items():
+            archive.writestr(
+                f"Metadata/plate_{number}.gcode",
+                f"; total layer number: {layers}\n; plate {number}\nG28\n",
+            )
+    return out.getvalue()
+
+
+def test_multi_plate_3mf_uses_the_printed_plate():
+    plates = multi_plate_job({1: 120, 2: 90, 10: 60})
+    assert fetch.layers_in(plates) == 120
+    assert fetch.layers_in(plates, plate=2) == 90
+    assert "; plate 2" in fetch.read_job_text(plates, plate=2)
+    # Without a plate number, the printer's layer count decides.
+    assert fetch.layers_in(plates, layers=90) == 90
+    assert "; plate 10" in fetch.read_job_text(plates, layers=60)
+    # A plate that doesn't match the printer's layers is not accepted.
+    with pytest.raises(fetch.FetchError, match="Schichtzahl"):
+        make_fetcher({}, urlopen=lambda url, timeout=None: FakeResponse(plates)).fetch(
+            "Two posts", "", "", 75,
+            project(cloud={"url": CLOUD_URL, "expires_at": EXPIRES}, plate=2),
+        )
+
+    assert fetch.plate_number("Metadata/plate_12.gcode") == 12
+    assert fetch.plate_number("/data/Metadata/plate_2.gcode") == 2
+    assert fetch.plate_number("snaps_plate_3.gcode.3mf") == 3
+    assert fetch.plate_number("Two posts.gcode.3mf") is None
+    info = fetch.project_info(
+        {"command": "project_file", "subtask_name": "x", "param": "Metadata/plate_2.gcode"}
+    )
+    assert info["plate"] == 2
+    assert fetch.plate_hint(info, "", "") == 2
+    assert fetch.plate_hint(None, "/data/Metadata/plate_3.gcode", "") == 3
+    assert fetch.plate_hint(None, "", "snaps_plate_4.3mf") == 4
+
+
+def test_multi_plate_file_is_fetched_for_the_printed_plate():
+    plates = multi_plate_job({1: 120, 2: 90})
+    # Both plates have 120 layers: only the print command's plate number picks plate 2.
+    same = multi_plate_job({1: 120, 2: 120})
+    fetched = make_fetcher({"/Two posts.gcode.3mf": same})
+    data, source = fetched.fetch("Two posts", "/data/Metadata/plate_2.gcode", "", 120, None)
+    assert source == "ftp" and data == same
+    fetched = make_fetcher({"/Two posts.gcode.3mf": plates})
+    data, source = fetched.fetch(
+        "Two posts", "", "", 90,
+        project(cloud=None, plate=2),
+    )
+    assert source == "ftp" and data == plates

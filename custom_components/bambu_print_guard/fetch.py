@@ -30,7 +30,24 @@ from typing import Any, Callable
 MAX_CLOUD_BYTES = 256 * 1024 * 1024  # bytes: more than any sliced file we expect
 CLOUD_TIMEOUT = 180  # seconds for one download
 CLOUD_MARGIN = 30.0  # seconds before a link's stated expiry that we stop using it
-GCODE_IN_3MF = re.compile(r"Metadata/plate_\d+\.gcode")
+GCODE_IN_3MF = re.compile(r"Metadata/plate_(\d+)\.gcode")
+PLATE_NAME = re.compile(r"(?:^|[/_])plate_(\d+)(?:\.gcode)?(?:\.3mf)?$", re.IGNORECASE)
+
+
+def plate_number(value: Any) -> int | None:
+    """The plate number in a path or file name, e.g. Metadata/plate_2.gcode."""
+    if not isinstance(value, str):
+        return None
+    match = PLATE_NAME.search(value.strip())
+    return int(match.group(1)) if match else None
+
+
+def plate_hint(project: dict[str, Any] | None, gcode_file: str = "", local_name: str = "") -> int | None:
+    """The plate of a multi-plate 3MF that is printed, as far as the printer tells us."""
+    plate = (project or {}).get("plate")
+    if plate is not None:
+        return int(plate)
+    return plate_number(gcode_file) or plate_number(local_name)
 
 
 class FetchError(Exception):
@@ -85,37 +102,65 @@ def project_info(command: dict[str, Any], now: float | None = None) -> dict[str,
         "local_name": local_file_name(command.get("url")),
         "cloud": cloud_link(command.get("url")),
         "md5": md5,
+        "plate": plate_number(command.get("param")),
         "received_at": time.time() if now is None else now,
     }
 
 
-def layers_in(data: bytes) -> int | None:
-    """How many layers a job's file has, or None if it can't be told."""
-    if not data:
-        return None
-    text = data
-    if data[:2] == b"PK":
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                name = next((n for n in sorted(archive.namelist()) if GCODE_IN_3MF.fullmatch(n)), None)
-                if name is None:
-                    return None
-                text = archive.read(name)
-        except (zipfile.BadZipFile, KeyError, OSError):
-            return None
+def _text_layers(text: bytes) -> int | None:
     found = re.search(rb"; total layer number: (\d+)|total_layer_count: \d+/(\d+)", text)
     return int(found[1] or found[2]) if found else None
 
 
-def read_job_text(data: bytes) -> str:
-    """The G-code in a sliced .3mf's bytes or a plain G-code file's bytes."""
-    if data[:2] == b"PK":
+def _job_gcode(
+    data: bytes, plate: int | None = None, layers: int | None = None
+) -> tuple[int | None, bytes | None]:
+    """(layer count, G-code bytes) of the printed plate.
+
+    A 3MF holds one Metadata/plate_<n>.gcode per plate. The plate from the print command
+    wins; without it, the first plate whose layer count matches the printer's is taken,
+    so another plate's layout is never used for the checks.
+    """
+    if not data:
+        return None, None
+    if data[:2] != b"PK":
+        return _text_layers(data), data
+    try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            names = sorted(n for n in archive.namelist() if GCODE_IN_3MF.fullmatch(n))
-            if not names:
-                raise ValueError("die 3MF enthält keinen G-Code (Metadata/plate_<n>.gcode)")
-            return archive.read(names[0]).decode("utf-8", "replace")
-    return data.decode("utf-8", "replace")
+            plates = sorted(
+                (int(match.group(1)), name)
+                for name in archive.namelist()
+                if (match := GCODE_IN_3MF.fullmatch(name)) is not None
+            )
+            if not plates:
+                return None, None
+            order = sorted(plates, key=lambda item: (item[0] != plate, item[0]))
+            first = None
+            for _, name in order:
+                body = archive.read(name)
+                count = _text_layers(body)
+                if first is None:
+                    first = (count, body)
+                if layers is None or count == layers:
+                    return count, body
+            return first
+    except (zipfile.BadZipFile, KeyError, OSError):
+        return None, None
+
+
+def layers_in(data: bytes, plate: int | None = None, layers: int | None = None) -> int | None:
+    """How many layers a job's file has, or None if it can't be told."""
+    return _job_gcode(data, plate, layers)[0]
+
+
+def read_job_text(data: bytes, plate: int | None = None, layers: int | None = None) -> str:
+    """The G-code in a sliced .3mf's bytes or a plain G-code file's bytes."""
+    _, body = _job_gcode(data, plate, layers)
+    if body is None:
+        if data[:2] == b"PK":
+            raise ValueError("die 3MF enthält keinen G-Code (Metadata/plate_<n>.gcode)")
+        return ""
+    return body.decode("utf-8", "replace")
 
 
 def candidate_paths(task: str, gcode_file: str = "", local_name: str = "") -> list[str]:
@@ -193,10 +238,11 @@ class Fetcher:
         project: dict[str, Any] | None = None,
     ) -> tuple[bytes, str]:
         """(file bytes, "ftp" or "cloud"). Raises FetchError with a safe message."""
+        plate = plate_hint(project, gcode_file, local_name)
         ftp_problem: str | None = None
         if self.ftp_factory is not None:
             try:
-                found = self._from_ftp(task, gcode_file, local_name, layers)
+                found = self._from_ftp(task, gcode_file, local_name, layers, plate)
                 if found is not None:
                     return found, "ftp"
                 ftp_problem = "keine Datei mit passender Schichtzahl"
@@ -207,7 +253,7 @@ class Fetcher:
         link = (project or {}).get("cloud")
         if link:
             try:
-                return self._from_cloud(project, layers), "cloud"
+                return self._from_cloud(project, layers, plate), "cloud"
             except FetchError as error:
                 cloud_problem = str(error)
         else:
@@ -220,12 +266,14 @@ class Fetcher:
             parts.append(f"Cloud-Link: {cloud_problem}")
         raise FetchError("; ".join(parts) or "kein G-Code gefunden")
 
-    def _from_ftp(self, task: str, gcode_file: str, local_name: str, layers: int) -> bytes | None:
+    def _from_ftp(
+        self, task: str, gcode_file: str, local_name: str, layers: int, plate: int | None = None
+    ) -> bytes | None:
         with self.ftp_factory() as ftp:  # type: ignore[misc]
             paths = candidate_paths(task, gcode_file, local_name)
             for path in paths:
                 data = ftp.fetch(f"RETR {path}")
-                if data and layers_in(data) == layers:
+                if data and layers_in(data, plate, layers) == layers:
                     return data
             if task:
                 for folder in ("/", "/cache/"):
@@ -235,11 +283,11 @@ class Fetcher:
                         if path in paths:
                             continue
                         data = ftp.fetch(f"RETR {path}")
-                        if data and layers_in(data) == layers:
+                        if data and layers_in(data, plate, layers) == layers:
                             return data
         return None
 
-    def _from_cloud(self, project: dict[str, Any], layers: int) -> bytes:
+    def _from_cloud(self, project: dict[str, Any], layers: int, plate: int | None = None) -> bytes:
         link = project.get("cloud") or {}
         url = link.get("url")
         if not url:
@@ -276,7 +324,7 @@ class Fetcher:
         md5 = (project or {}).get("md5")
         if md5 and hashlib.md5(data).hexdigest().lower() != str(md5).lower():
             raise FetchError("MD5 der Datei stimmt nicht")
-        count = layers_in(data)
+        count = layers_in(data, plate, layers)
         if count != layers:
             raise FetchError(f"andere Schichtzahl ({count if count is not None else 'unbekannt'} statt {layers})")
         return data
