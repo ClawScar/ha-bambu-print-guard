@@ -21,6 +21,10 @@ gezeichnet, wie das Teil aussehen müsste, und mit dem Kamerabild verglichen:
 
 Die Integration **pausiert oder stoppt den Druck nicht**. Sie alarmiert nur.
 
+Der Wächter holt höchstens **alle 30 Sekunden** ein Kamerabild und rechnet daran. Das
+hält den Raspberry Pi kühl. Die Prüfung braucht mehrere Bilder in Folge; ein Alarm kommt
+deshalb erst einige Minuten nach einem Fehler (siehe „Prüfintervall“ unter Grenzen).
+
 ## Automatischer G-Code-Abruf im Cloud-Modus
 
 Der Drucker bleibt in Bambu Handy und Bambu Studio normal nutzbar. Für den Wächter sind
@@ -245,6 +249,21 @@ action:
   während eines laufenden Cloud-Drucks gestartet, fehlt die Bestätigung des
   Druckstarts; dann muss die Datei per FTP auf der Karte liegen.
 - **Nur P1S** mit 1280×720-Kamera; andere Modelle sind nicht getestet.
+
+### Prüfintervall
+
+- Der Wächter prüft höchstens alle **30 Sekunden** ein Kamerabild. Diese Pause ist
+  absichtlich so lang, damit der Raspberry Pi während des Drucks kühl bleibt.
+- Jede Prüfung braucht mehrere Bilder in Folge. „Teil steht nicht mehr“ braucht zuerst
+  8 gute Prüfungen (etwa 4 Minuten ab Schicht 10) und danach 5 schlechte in Folge
+  (etwa 2 bis 2,5 Minuten). „Filament an falscher Stelle“ braucht 5 gleiche Prüfungen
+  in Folge (etwa 2 bis 2,5 Minuten). Ein Alarm kommt daher erst einige Minuten nach dem
+  Fehler.
+- Fällt ein Teil, bevor 8 gute Prüfungen vorliegen (in den ersten etwa 4 Minuten ab
+  Schicht 10 oder nach einer Pause), erkennt die Teil-Prüfung es nicht als umgefallen.
+  Die Prüfung auf Filament an falscher Stelle kann es weiterhin melden.
+- Der Kamera-Abgleich wird bei den gültigen Prüfungen 12, 30 und 60 gemessen, also
+  etwa 6, 15 und 30 Minuten ab Schicht 10.
 
 ## Entwicklung und Tests
 

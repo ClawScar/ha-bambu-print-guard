@@ -163,6 +163,7 @@ def setUpModule():
     local.FIRST = 2
     manager.LOOP = 0.2
     manager.FETCH_RETRY = 0.5
+    manager.CHECK_INTERVAL = 0.0
 
 
 def tearDownModule():
@@ -279,6 +280,44 @@ def test_uses_camera_entity_without_own_stream(tmp_path, monkeypatch, socket_ena
                            what="part failure via camera entity")
             assert own == [], "the guard opened its own camera stream despite the entity"
             assert asked, "camera entity was never asked for an image"
+            assert there.heard == []
+        finally:
+            await asyncio.get_running_loop().run_in_executor(None, mgr.stop)
+            there.stop()
+
+    asyncio.run(scenario())
+
+
+def test_checks_wait_between_stills(tmp_path, monkeypatch, socket_enabled):
+    """Two image checks are at least CHECK_INTERVAL seconds apart."""
+    async def scenario():
+        import homeassistant.components.camera as ha_camera
+
+        hass = FakeHass()
+        crt, key = CERT
+        there = stand_in.StandIn(
+            crt, key,
+            dict(gcode_state="PREPARE", stg_cur=1, layer_num=0, total_layer_num=LAYERS,
+                 subtask_name="Two posts", gcode_file="", print_error=0, hms=[], s_obj=[]),
+            lambda: None, {"/Two posts.gcode.3mf": JOB},
+        )
+        job = Job(TEXT, Camera.load(str(CAMERA)))
+        cam = Rotator(frames_for(job, (), 4))
+        asked = []
+
+        async def fake_get_image(hass_, entity_id, timeout=10, width=None, height=None):
+            asked.append(time.monotonic())
+            return SimpleNamespace(content=cam(), content_type="image/jpeg")
+
+        monkeypatch.setattr(ha_camera, "async_get_image", fake_get_image)
+        monkeypatch.setattr(manager, "CHECK_INTERVAL", 0.6)
+        mgr, coord = make_manager(hass, there, tmp_path, camera_entity="camera.drucker")
+        mgr.start()
+        try:
+            await wait_for(lambda: len(asked) >= 3, timeout=25.0,
+                           what="3 throttled camera asks")
+            gaps = [b - a for a, b in zip(asked, asked[1:])]
+            assert all(gap >= 0.45 for gap in gaps), gaps
             assert there.heard == []
         finally:
             await asyncio.get_running_loop().run_in_executor(None, mgr.stop)
