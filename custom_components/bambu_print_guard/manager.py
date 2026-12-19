@@ -29,7 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 
 ACTIVE_STATUSES = ("prepare", "running", "pause")
 LOOP = 1.0  # seconds between looks at the printer's state
-CHECK_INTERVAL = 30.0  # seconds between two image checks at least (keeps the Pi cool)
+CHECK_INTERVAL = 10.0  # seconds between two image checks at least (keeps the Pi cool)
 FETCH_DEADLINE = 600.0  # seconds we keep trying to get the G-code of a starting print
 FETCH_RETRY = 8.0  # seconds between attempts
 LAYERS_WAIT = 3.0  # seconds between looks while the printer hasn't reported its layers
