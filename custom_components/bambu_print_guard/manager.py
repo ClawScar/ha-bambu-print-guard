@@ -29,6 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 
 ACTIVE_STATUSES = ("prepare", "running", "pause")
 LOOP = 1.0  # seconds between looks at the printer's state
+CHECK_INTERVAL = 30.0  # seconds between two image checks at least (keeps the Pi cool)
 FETCH_DEADLINE = 600.0  # seconds we keep trying to get the G-code of a starting print
 FETCH_RETRY = 8.0  # seconds between attempts
 LAYERS_WAIT = 3.0  # seconds between looks while the printer hasn't reported its layers
@@ -602,11 +603,17 @@ class PrintGuardManager:
 
         checks = session.checks
         last_jpeg: bytes | None = None
+        next_check = 0.0  # time.monotonic() value of the next allowed check
         while not session.stop.is_set():
+            wait = next_check - time.monotonic()
+            if wait > 0:
+                session.stop.wait(wait)
+                continue
             s = self._printer.state()
             if s.get("status") not in ACTIVE_STATUSES or s.get("layer") is None:
                 session.stop.wait(0.5)
                 continue
+            next_check = time.monotonic() + CHECK_INTERVAL
             jpeg = self._next_still()
             if jpeg is None or jpeg == last_jpeg:
                 session.stop.wait(0.5 if jpeg else 5.0)
