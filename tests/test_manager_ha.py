@@ -335,7 +335,7 @@ def test_cloud_link_fallback_when_ftp_has_no_file(tmp_path, monkeypatch, socket_
             assert "https://" not in repr(coord.data) and "secret" not in repr(coord.data)
             assert there.heard == []
         finally:
-            await asyncio.get_running_loop().run_in_executor(None, stop)
+            await asyncio.get_running_loop().run_in_executor(None, mgr.stop)
             there.stop()
 
     asyncio.run(scenario())
