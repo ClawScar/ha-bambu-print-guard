@@ -46,7 +46,7 @@ def gcode(side=16.0):
                 f"G1 X{a} Y{b} F30000", f"G1 X{a + side} Y{b} E0.5 F6000",
                 f"G1 X{a + side} Y{b + side} E0.5", f"G1 X{a} Y{b + side} E0.5",
                 f"G1 X{a} Y{b} E0.5",
-                "; stop printing object, unique label id: {label}",
+                f"; stop printing object, unique label id: {label}",
             ]
     return "\n".join(out) + "\n"
 
