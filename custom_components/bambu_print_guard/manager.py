@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant
 from . import local
 from .const import ALERT_QUIET, ALERT_TITLE, CONF_CALIBRATE_NEXT, DOMAIN, EVENT_ALERT
 from .coordinator import initial_snapshot
-from .fetch import FetchError, read_job_text
+from .fetch import FetchError, plate_hint, read_job_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -498,29 +498,31 @@ class PrintGuardManager:
 
     # ------------------------------------------------------------------ G-code fetch
 
-    def _prepare_checks(self, data: bytes) -> tuple[Any, Any, dict[str, Any]]:
+    def _prepare_checks(
+        self, data: bytes, plate: int | None = None, layers: int | None = None
+    ) -> tuple[Any, Any, dict[str, Any]]:
         """Build (Job, Checks, calibration info) from the downloaded file bytes."""
         from .engine import Camera, Checks, EmptyPlate, Job
         from .engine import toolhead as toolhead_engine
 
         from .engine.calibration import load_alignment
 
-        text = read_job_text(data)
+        text = read_job_text(data, plate, layers)
         cam_path = self.base_dir / "camera.json"
         camera = Camera.load(str(cam_path if cam_path.is_file() else DEFAULT_CAMERA))
         job = Job(text, camera)
         lib_path = self.base_dir / "toolhead-library.npz"
         lib = toolhead_engine.Library.load(str(lib_path)) if lib_path.is_file() else None
         plates = self.base_dir / "plates"
-        plate = EmptyPlate.of_job(job, plates) if plates.is_dir() else None
-        checks = Checks(job, lib, plate)
+        plate_obj = EmptyPlate.of_job(job, plates) if plates.is_dir() else None
+        checks = Checks(job, lib, plate_obj)
         info = {
             "camera": "custom" if cam_path.is_file() else "default_p1s",
             "toolhead": "custom" if lib is not None else "builtin",
-            "plates": "custom" if plate is not None else "online",
+            "plates": "custom" if plate_obj is not None else "online",
             "pack": "builtin_p1s",
             "toolhead_library": lib is not None,
-            "plates_folder": plate is not None,
+            "plates_folder": plate_obj is not None,
             "mode": "full",
             "parts": len(job.checked),
             "alignment": load_alignment(self.base_dir),
@@ -547,10 +549,12 @@ class PrintGuardManager:
                 session.layers = layers
             project = self._printer.project_for(session.task)
             local_name = (project or {}).get("local_name") or ""
+            gcode_file = s.get("gcode_file") or ""
+            plate = plate_hint(project, gcode_file, local_name)
             attempt += 1
             try:
                 data, source = self._printer.fetch(
-                    session.task, s.get("gcode_file") or "", local_name, layers, project
+                    session.task, gcode_file, local_name, layers, project
                 )
             except FetchError as error:
                 last_error = str(error)
@@ -567,7 +571,7 @@ class PrintGuardManager:
                 session.stop.wait(FETCH_RETRY)
                 continue
             try:
-                job, checks, info = self._prepare_checks(data)
+                job, checks, info = self._prepare_checks(data, plate, layers)
             except Exception as error:
                 last_error = f"G-Code konnte nicht gelesen werden ({type(error).__name__}: {error})"
                 _LOGGER.exception("G-Code für %s konnte nicht verarbeitet werden", session.task)
