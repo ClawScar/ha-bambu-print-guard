@@ -14,7 +14,7 @@
           "host": "The printer's address on your network. Reserve it in your router so it does not change.",
           "serial": "From the printer's screen or the label on its back. The printer's certificate must be made out to it.",
           "access_code": "From the printer's screen under network settings. Changes when you switch to LAN-only mode and back.",
-          "notify_service": "The notify service of the Home Assistant Companion app, for example mobile_app_your_phone. Leave empty for only the persistent notification inside Home Assistant. A name with notify. in front, like notify.mobile_app_your_phone, is accepted too."
+          "notify_service": "The notify service of the Home Assistant Companion app, exactly as shown under Developer tools → Actions, for example notify.mobile_app_your_phone. The notify. in front is optional. Leave empty for only the persistent notification inside Home Assistant."
         }
       }
     },
@@ -45,7 +45,7 @@
           "access_code": "New access code (optional)"
         },
         "data_description": {
-          "notify_service": "For example mobile_app_your_phone. Leave empty to use only the persistent notification inside Home Assistant.",
+          "notify_service": "For example notify.mobile_app_your_phone, exactly as shown under Developer tools → Actions. The notify. in front is optional. Leave empty to use only the persistent notification inside Home Assistant.",
           "camera_entity": "Camera entity that already shows the printer, for example from ha-bambulab. Leave empty to detect the ha-bambulab camera of this printer automatically. If no entity is set or it delivers no image, the guard opens its own camera connection on port 6000.",
           "access_code": "Leave empty to keep the saved access code. Enter a new one only when the printer's access code changed."
         }

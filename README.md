@@ -80,7 +80,9 @@ kopieren und neu starten.
 | IP-Adresse | Adresse des Druckers im Netzwerk (im Router fest reservieren) |
 | Seriennummer | Vom Druckerbildschirm oder Rückseite; das Druckerzertifikat muss darauf ausgestellt sein |
 | Zugangscode | Vom Druckerbildschirm unter Netzwerkeinstellungen |
-| Benachrichtigungsdienst | Optional, z. B. `mobile_app_dein_telefon` (Companion-App) |
+| Benachrichtigungsdienst | Optional, z. B. `notify.mobile_app_dein_telefon` (Companion-App); genauso eintragen, wie der Dienst unter Entwicklerwerkzeuge → Aktionen heißt |
+
+Den Benachrichtigungsdienst findest du unter **Entwicklerwerkzeuge → Aktionen**: Suche nach `notify`. Den vollständigen Namen, etwa `notify.mobile_app_dein_telefon`, kannst du mit oder ohne `notify.` eintragen.
 
 Der Zugangscode ändert sich, wenn du am Drucker in den LAN-Only-Modus und zurück
 wechselst. Dann unter **Konfigurieren** einen neuen Zugangscode eintragen.

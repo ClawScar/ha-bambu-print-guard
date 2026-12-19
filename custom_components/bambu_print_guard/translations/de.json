@@ -14,7 +14,7 @@
           "host": "Die Adresse des Druckers im Netzwerk. Reservation im Router empfohlen, damit sie sich nicht ändert.",
           "serial": "Vom Bildschirm des Druckers oder vom Aufkleber auf der Rückseite. Das Zertifikat des Druckers muss darauf ausgestellt sein.",
           "access_code": "Vom Bildschirm des Druckers unter Netzwerkeinstellungen. Ändert sich beim Wechsel in den LAN-Only-Modus und zurück.",
-          "notify_service": "Der Notify-Dienst der Home-Assistant-Companion-App, zum Beispiel mobile_app_dein_telefon. Leer lassen für nur die interne Benachrichtigung in Home Assistant. Ein Name mit notify. davor wird ebenfalls akzeptiert."
+          "notify_service": "Der Notify-Dienst der Home-Assistant-Companion-App, genau wie unter Entwicklerwerkzeuge → Aktionen, zum Beispiel notify.mobile_app_dein_telefon. Das notify. davor darf auch weggelassen werden. Leer lassen für nur die interne Benachrichtigung in Home Assistant."
         }
       }
     },
@@ -45,7 +45,7 @@
           "access_code": "Neuer Zugangscode (optional)"
         },
         "data_description": {
-          "notify_service": "Zum Beispiel mobile_app_dein_telefon. Leer lassen für nur die interne Benachrichtigung in Home Assistant.",
+          "notify_service": "Zum Beispiel notify.mobile_app_dein_telefon, genau wie unter Entwicklerwerkzeuge → Aktionen. Das notify. davor darf auch weggelassen werden. Leer lassen für nur die interne Benachrichtigung in Home Assistant.",
           "camera_entity": "Kamera-Entität, die den Drucker bereits anzeigt, zum Beispiel von ha-bambulab. Leer lassen, um die ha-bambulab-Kamera dieses Druckers automatisch zu erkennen. Ohne Entität oder ohne Bild öffnet der Wächter eine eigene Kamerastream-Verbindung auf Port 6000.",
           "access_code": "Leer lassen, um den gespeicherten Zugangscode zu behalten. Nur eintragen, wenn sich der Zugangscode des Druckers geändert hat."
         }
