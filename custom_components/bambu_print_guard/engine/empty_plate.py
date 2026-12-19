@@ -111,15 +111,138 @@ class EmptyPlate:
             self._brightest = h, ndi.maximum_filter(out, 2 * AROUND + 1)
         return self._brightest[1]
 
-    def limit(self, a, h, hidden):
+    def limit(self, a, h, hidden, learn=None):
         """The most that each pixel of a picture (h, w, 3) can show of the empty scene, or
         None if the toolhead hides nearly all of the walls. hidden: the pixels that the
-        toolhead may cover."""
+        toolhead may cover. learn is accepted for OnlinePlate's interface and ignored."""
         free = ~hidden[::2, ::2][self.walls]
         if free.sum() < WALLS:
             return None
         exposure = np.median(half(a)[self.walls][free] / self.usual[free])
         return np.repeat(np.repeat(self.brightest(h) * exposure, 2, 0), 2, 1)
+
+
+class OnlinePlate:
+    """What the empty plate has shown so far, learned from the running print's stills.
+
+    Every still is mapped through the camera model onto the plate in world coordinates,
+    and each part of the plate keeps the brightest value it has shown there, corrected
+    for the camera's exposure by the chamber walls. It replaces the old library made from
+    a separate run of stills of the empty plate; no calibration print is needed.
+    """
+
+    CELL = 4.0  # mm per world cell of the plate
+    LEARN = 0.02  # share of the plate that must have been seen before its limit counts
+
+    def __init__(self, cam):
+        self.cam = cam
+        n = int(round((PLATE + 2 * RIM) / self.CELL))
+        self.size = n
+        self.bright = np.zeros((n, n), np.float32)  # brightest normalized plate value
+        self.seen = np.zeros((n, n), bool)
+        self._reference = None
+        self._light = None
+        self._plate_cache: dict = {}
+
+    def _setup(self, a):
+        """Half-size rays, the pixels over the plate, and the wall pixels for exposure."""
+        if self._light is not None:
+            return
+        sh = half(a)
+        h, w = sh.shape
+        vv, uu = np.mgrid[0:h, 0:w]
+        self._rays = self.cam.rays(2 * uu + 1.0, 2 * vv + 1.0)
+        # Pixels above the bed's reach that the bed never hides: the chamber's walls.
+        upper = ~toolhead.bed_zone(self.cam)
+        if upper.shape != (self.cam.height // 2, self.cam.width // 2):
+            upper = np.asarray(
+                Image.fromarray(upper).resize((self.cam.width // 2, self.cam.height // 2),
+                                              Image.NEAREST)
+            )
+        usual = sh
+        walls = upper & (usual > DARK) & (usual < BRIGHT)
+        self._light = walls
+
+    def _on_plate(self, h):
+        """World cell indices (iy, ix) for each half-size pixel whose ray meets the plate
+        when the bed is h mm below the nozzle, and the in-frame mask."""
+        key = round(float(h), 2)
+        if key in self._plate_cache:
+            return self._plate_cache[key]
+        far = (-h - self.cam.z) / np.minimum(self._rays[..., 2], -1e-6)
+        xy = np.array([self.cam.x, self.cam.y]) + far[..., None] * self._rays[..., :2]
+        on = ((self._rays[..., 2] < -1e-4) & (xy > -RIM).all(-1)
+              & (xy < PLATE + RIM).all(-1))
+        ix = np.clip(((xy[..., 0] + RIM) / self.CELL).astype(int), 0, self.size - 1)
+        iy = np.clip(((xy[..., 1] + RIM) / self.CELL).astype(int), 0, self.size - 1)
+        if len(self._plate_cache) > 32:
+            self._plate_cache.clear()
+        self._plate_cache[key] = on, iy, ix
+        return on, iy, ix
+
+    def _exposure(self, a, hidden):
+        """This still's brightness relative to the first one, told by the walls."""
+        self._setup(a)
+        g = half(a)
+        free = ~hidden[::2, ::2]
+        walls = self._light & free
+        if walls.sum() < 50:
+            return None
+        value = float(np.median(g[walls]))
+        if value <= 1e-3:
+            return None
+        if self._reference is None:
+            self._reference = value
+        return float(np.clip(value / self._reference, 0.2, 5.0))
+
+    def limit(self, a, h, hidden, learn=None):
+        """Brightness cap at height h from what was seen before, or None until enough of
+        the plate has been seen."""
+        exposure = self._exposure(a, hidden)
+        if exposure is None:
+            return None
+        on, iy, ix = self._on_plate(h)
+        if on.sum() == 0:
+            return None
+        if self.seen[iy[on], ix[on]].mean() < self.LEARN:
+            return None
+        good = on & self.seen[iy, ix]
+        raw = np.where(good, self.bright[iy, ix] * exposure, np.inf)
+        # A little slack for the camera model and the plate's place.
+        filled = ndi.maximum_filter(np.where(good, raw, 0.0), 2 * AROUND + 1)
+        cap = np.where(good, filled, np.inf)
+        return np.repeat(np.repeat(cap, 2, 0), 2, 1)
+
+    def observe(self, a, h, hidden, clear, odd=None):
+        """Learn from this still's clear plate pixels. odd: pixels that already look out
+        of place; small odd patches (a strand) are not learned, large bright areas (the
+        plate leaving a shadow) are."""
+        exposure = self._exposure(a, hidden)
+        if exposure is None:
+            return
+        on, iy, ix = self._on_plate(h)
+        ok = on & clear[::2, ::2] & ~hidden[::2, ::2]
+        if odd is not None:
+            small = odd[::2, ::2]
+            if small.any():
+                big = ndi.binary_opening(small, structure=np.ones((7, 7), bool))
+                ok &= ~small | big
+        if not ok.any():
+            return
+        g = half(a) / exposure
+        ys, xs = np.nonzero(ok)
+        values = g[ys, xs].astype(np.float32)
+        # Keep a sudden bright strand or blob from being learned as plate: learn only
+        # values up to the plate's own high percentile, not isolated brighter outliers.
+        if values.size >= 30:
+            ceiling = float(np.percentile(values, 99)) * 1.01
+            keep = values <= ceiling
+            ys, xs, values = ys[keep], xs[keep], values[keep]
+        if not len(values):
+            return
+        cells = (iy[ys, xs], ix[ys, xs])
+        np.maximum.at(self.bright, cells, values)
+        self.seen[cells] = True
 
 
 def main():

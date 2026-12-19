@@ -21,6 +21,8 @@ textured plate only.
 import numpy as np
 from scipy import ndimage as ndi
 
+from . import empty_plate
+
 PLATE = 256.0  # mm: the printable area's sides
 RIM = 12.0  # mm around it that moves with the plate
 SHARE, LIFT = 0.35, 22.0  # share of the way to the filament's color; gain in brightness
@@ -35,8 +37,11 @@ CORE = 300  # px of parts in the open, at least, to measure the filament's color
 
 class Finder:
     def __init__(self, job, plate=None):
-        """plate: the empty_plate.EmptyPlate for the job's plate, if there is one."""
-        self.job, self.cam, self.plate = job, job.cam, plate
+        """plate: the empty_plate.EmptyPlate for the job's plate, if there is one;
+        otherwise the plate's brightness is learned online from the running print."""
+        self.job, self.cam = job, job.cam
+        self.plate = plate if plate is not None else empty_plate.OnlinePlate(job.cam)
+        self.online = plate is None
         self.shape = self.cam.height, self.cam.width
         self.empty = self.noise = self.axis = self.down = None
         self.count, self.views = np.zeros((2, *self.shape), np.float32)
@@ -91,6 +96,18 @@ class Finder:
         self.count[near] = self.views[near] = 0
         self.marks[:] = False
 
+    def seed(self, image, layer, hidden):
+        """Let the online plate map learn from an early still that isn't judged yet."""
+        if not self.online:
+            return
+        a = ndi.gaussian_filter(np.asarray(image, np.float32), (0.8, 0.8, 0))
+        body = self.job.body(layer)
+        near = ndi.binary_dilation(body, iterations=MARGIN)
+        clear = ~near & ~ndi.binary_dilation(hidden, iterations=3)
+        h = self.job.height(layer)
+        where = self.space(round(h, 1))
+        self.plate.observe(a, h, hidden, clear & where)
+
     def add(self, image, layer, hidden, gone=()):
         """Take in a still: the pixels that are out of place. layer: the last finished
         layer; hidden: the pixels that the toolhead may cover; gone: the parts that aren't
@@ -104,16 +121,18 @@ class Finder:
             self.empty, self.noise = a.copy(), np.full(self.shape, 0.1, np.float32)
         h = self.job.height(layer)
         self.lower(h)
+        where = self.space(round(h, 1))
         if core.sum() < CORE:
             self.marks = np.zeros(self.shape, bool)
+            if self.online:
+                self.plate.observe(a, h, hidden, clear & where)
             return self.marks
-        where = self.space(round(h, 1))
         off, filament = a - self.empty, np.median(a[core], axis=0)
         share = self.toward(off, filament, clear & where)
         # Not the parts' edges, which change at every layer.
         usual = ndi.maximum_filter(np.where(near, 0, self.noise), 7)
         lift = off.mean(-1)
-        limit = None if self.plate is None else self.plate.limit(a, h, hidden)
+        limit = self.plate.limit(a, h, hidden, learn=clear & where)
         if limit is not None:
             lift = np.minimum(lift, a.mean(-1) - limit)
         odd = (clear & where & (share > np.maximum(SHARE, NOISE * usual))
@@ -137,6 +156,8 @@ class Finder:
         into = ~body & ~hidden & (share > SHARE) & (lift > LIFT)
         if out.any():
             out = ndi.binary_dilation(out, iterations=MARGIN + 4, mask=into | out)
+        if self.online:
+            self.plate.observe(a, h, hidden, clear & where, odd=odd)
         self.marks = out
         return out
 
