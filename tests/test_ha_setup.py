@@ -1,0 +1,237 @@
+"""Home Assistant setup, entities, config flow and options flow with a stand-in printer.
+
+Needs Home Assistant and pytest-homeassistant-custom-component; skipped otherwise.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import tempfile
+import zipfile
+
+import pytest
+
+pytest.importorskip("homeassistant")
+pytest.importorskip("pytest_homeassistant_custom_component")
+
+from homeassistant.config_entries import SOURCE_USER  # noqa: E402
+from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
+from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
+
+from custom_components.bambu_print_guard import config_flow, local  # noqa: E402
+from custom_components.bambu_print_guard.const import (  # noqa: E402
+    CONF_ACCESS_CODE,
+    CONF_CAMERA_ENTITY,
+    CONF_HOST,
+    CONF_NOTIFY_SERVICE,
+    CONF_SERIAL,
+    DOMAIN,
+)
+
+import stand_in  # noqa: E402
+
+LAYERS = 120
+
+
+def job(layers=LAYERS):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("Metadata/plate_1.gcode", f"; total layer number: {layers}\nG28\n")
+    return out.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    yield
+
+
+@pytest.fixture
+async def fakes(hass, monkeypatch, socket_enabled):
+    folder = tempfile.TemporaryDirectory()
+    ca, crt, key = stand_in.certificate(folder.name)
+    there = stand_in.StandIn(
+        crt, key,
+        dict(gcode_state="PREPARE", stg_cur=1, layer_num=0, total_layer_num=LAYERS,
+             subtask_name="Two posts", gcode_file="", print_error=0, hms=[], s_obj=[]),
+        None, {"/Two posts.gcode.3mf": job()},
+    )
+    from PIL import Image
+
+    tiny = io.BytesIO()
+    Image.new("RGB", (32, 18), (80, 80, 80)).save(tiny, "JPEG")
+    tiny_jpeg = tiny.getvalue()
+    there.still = lambda: tiny_jpeg
+    old_retry, old_first = local.RETRY, local.FIRST
+    local.RETRY, local.FIRST = (0.1, 0.2), 2
+
+    real_printer = local.Printer
+
+    def make_printer(host, serial, code, ca_path=None, ports=None):
+        return real_printer("127.0.0.1", serial, code, ca, there.ports)
+
+    monkeypatch.setattr(local, "Printer", make_printer)
+    yield there
+    there.stop()
+    local.RETRY, local.FIRST = old_retry, old_first
+    folder.cleanup()
+
+
+async def wait_state(hass, entity_id, wanted, timeout=30.0):
+    end = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < end:
+        await hass.async_block_till_done()
+        state = hass.states.get(entity_id)
+        if state is not None and (wanted is None or state.state == wanted):
+            return state
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"{entity_id} did not become {wanted!r}: {hass.states.get(entity_id)}")
+
+
+async def test_setup_entities_options_and_unload(hass, fakes):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=stand_in.SERIAL,
+        data={CONF_HOST: "127.0.0.1", CONF_SERIAL: stand_in.SERIAL, CONF_ACCESS_CODE: stand_in.CODE},
+        options={CONF_NOTIFY_SERVICE: ""},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    verdict = await wait_state(hass, "sensor.bambu_print_guard_verdict", "watching")
+    assert verdict.attributes["task"] == "Two posts"
+    assert verdict.attributes["gcode_source"] == "ftp"
+    assert verdict.attributes["calibration"]["mode"] == "parts_only"
+    assert verdict.attributes["connected"] is True
+
+    problem = hass.states.get("binary_sensor.bambu_print_guard_problem")
+    assert problem is not None and problem.state == "off"
+    source = hass.states.get("sensor.bambu_print_guard_g_code_source")
+    assert source is not None and source.state == "ftp"
+    score = hass.states.get("sensor.bambu_print_guard_lowest_part_score")
+    assert score is not None and score.state == "unknown"
+
+    # Options flow: set a Companion service; the entry reloads.
+    async def dummy_notify(call):
+        return None
+
+    hass.services.async_register("notify", "mobile_app_test", dummy_notify)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] == FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={CONF_NOTIFY_SERVICE: "notify.mobile_app_test"}
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options[CONF_NOTIFY_SERVICE] == "mobile_app_test"
+    await wait_state(hass, "sensor.bambu_print_guard_verdict", "watching")
+    assert hass.states.get("binary_sensor.bambu_print_guard_problem") is not None
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_config_flow_user(hass, monkeypatch, fakes):
+    async def dummy_notify(call):
+        return None
+
+    hass.services.async_register("notify", "mobile_app_test", dummy_notify)
+    monkeypatch.setattr(config_flow, "probe", lambda host, serial, code: {"status": "idle"})
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] == FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_HOST: "127.0.0.1",
+            CONF_SERIAL: stand_in.SERIAL,
+            CONF_ACCESS_CODE: stand_in.CODE,
+            CONF_NOTIFY_SERVICE: "notify.mobile_app_test",
+        },
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Bambu Lab P1S (000000)"
+    assert result["options"][CONF_NOTIFY_SERVICE] == "mobile_app_test"
+    assert result["data"][CONF_SERIAL] == stand_in.SERIAL
+    created = next(
+        e for e in hass.config_entries.async_entries(DOMAIN)
+        if e.unique_id == stand_in.SERIAL
+    )
+    if created.state.name == "LOADED":
+        await hass.config_entries.async_unload(created.entry_id)
+    await hass.config_entries.async_remove(created.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_options_flow_unknown_camera_entity(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=stand_in.SERIAL,
+        data={CONF_HOST: "127.0.0.1", CONF_SERIAL: stand_in.SERIAL, CONF_ACCESS_CODE: stand_in.CODE},
+        options={},
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] == FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={CONF_NOTIFY_SERVICE: "", CONF_CAMERA_ENTITY: "camera.gibt_es_nicht"},
+    )
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"] == {CONF_CAMERA_ENTITY: "camera_not_found"}
+
+
+async def test_camera_entity_auto_detected_from_ha_bambulab(hass, tmp_path):
+    from types import SimpleNamespace
+
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.bambu_print_guard.manager import PrintGuardManager
+
+    bambu_entry = MockConfigEntry(domain="bambu_lab", data={})
+    bambu_entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=bambu_entry.entry_id,
+        identifiers={("bambu_lab", stand_in.SERIAL)},
+        name="P1S",
+    )
+    cam = er.async_get(hass).async_get_or_create(
+        "camera", "bambu_lab", f"{stand_in.SERIAL}_camera",
+        suggested_object_id="bambu_kamera", device_id=device.id,
+    )
+    entry = SimpleNamespace(entry_id="guard1", data={}, options={})
+    mgr = PrintGuardManager(
+        hass, entry, None, host="127.0.0.1", serial=stand_in.SERIAL,
+        access_code=stand_in.CODE, notify_service="", base_dir=tmp_path,
+    )
+    mgr._refresh_camera_entity()
+    assert mgr._camera_entity == cam.entity_id
+
+    # A configured camera entity overrides the automatic detection.
+    chosen = PrintGuardManager(
+        hass, entry, None, host="127.0.0.1", serial=stand_in.SERIAL,
+        access_code=stand_in.CODE, notify_service="", base_dir=tmp_path,
+        camera_entity="camera.meine_kamera",
+    )
+    chosen._refresh_camera_entity()
+    assert chosen._camera_entity == "camera.meine_kamera"
+
+
+async def test_config_flow_wrong_access_code(hass, monkeypatch):
+    def fail(host, serial, code):
+        raise local.AuthError("the printer turned down the access code")
+
+    monkeypatch.setattr(config_flow, "probe", fail)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_HOST: "127.0.0.1",
+            CONF_SERIAL: "01P00A222222222",
+            CONF_ACCESS_CODE: "00000000",
+            CONF_NOTIFY_SERVICE: "",
+        },
+    )
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"] == {CONF_ACCESS_CODE: "invalid_auth"}
