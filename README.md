@@ -49,8 +49,8 @@ Status auf **Kein G-Code**; die Überwachung ist für diesen Druck dann blind.
 - Bambu Lab **P1S** mit microSD-Karte (ab Werk), Drucker und Home Assistant im selben
   Netzwerk; Ports **8883**, **990** und **6000** erreichbar
 - Drucker im Cloud-Modus (nicht LAN-Only, kein Entwicklermodus nötig)
-- Python-Pakete `numpy`, `Pillow`, `scipy` – Home Assistant installiert sie beim
-  Einrichten automatisch aus `manifest.json`
+- Python-Pakete `numpy` und `scipy` – Home Assistant installiert sie beim Einrichten
+  automatisch aus `manifest.json`; `Pillow` ist bereits Teil von Home Assistant
 - Für Alarme auf dem Handy: Home-Assistant-Companion-App
 
 > **Kamera:** Die Kamera darf in Home Assistant rund um die Uhr angezeigt werden. Der
@@ -89,24 +89,45 @@ Unter **Konfigurieren** lassen sich außerdem der Benachrichtigungsdienst und op
 eine **Kamera-Entität** ändern. Bleibt das Kamera-Feld leer, wird die
 `ha-bambulab`-Kamera-Entität des Druckers automatisch erkannt und verwendet.
 
-## Kalibrierung (für zuverlässige Prüfungen)
+## Kalibrierung
 
-Der Prüfkern braucht die Kalibrierdaten **deines** Druckers. Lege sie unter
-`/config/bambu_print_guard/` ab (Pfad im Home-Assistant-Konfigurationsordner):
+Für den P1S ist **keine Kalibrierung und kein zusätzlicher Druck nötig**. Die Integration
+bringt das nötige Paket eingebaut mit:
 
-| Datei | Was | Ohne diese Datei |
+| Teil | Umsetzung | Eigene Datei (optional) |
 |---|---|---|
-| `camera.json` | Kameramodell des P1S | Eingebautes Modell einer P1S-Kamera wird verwendet; kann bei deinem Gerät einige Pixel daneben liegen |
-| `toolhead-library.npz` | Bibliothek der Druckkopf-Stellungen | Nur **Teil-Prüfung**; die Prüfung „Filament an falscher Stelle“ entfällt, weil der Druckkopf nicht maskiert werden kann |
-| `plates/<Typ>.npz` | Leeres Druckbett je Plattentyp | Schatten des Druckkopfs können Fehlalarme auslösen |
+| Kameramodell | eingebautes P1S-Modell | `camera.json` |
+| Druckkopf-Maske | aus G-Code, gemeldeter Schicht und Kameramodell berechnet; kein Rasterdruck nötig | `toolhead-library.npz` |
+| Leeres Druckbett | Helligkeitsgrenze wird während des Drucks aus den laufenden Stills gelernt | `plates/<Typ>.npz` |
 
-Erzeugt werden sie mit dem Originalprojekt (ca. 4 Stunden Druckerzeit, Anleitung in
-dessen `docs/calibration.md`): Kalibrierdruck mit Pfosten, Leerplatten-Stills, Druckkopf-
-Raster und `toolhead.py build`. Danach die drei Dateien nach
-`/config/bambu_print_guard/` kopieren und die Integration neu laden.
+Eigene Dateien unter `/config/bambu_print_guard/` haben Vorrang. Der Sensor **Status**
+zeigt unter `calibration`, was gerade verwendet wird (`camera`: `default_p1s` oder
+`custom`, `toolhead`: `builtin` oder `custom`, `plates`: `online` oder `custom`,
+`mode: full`) und den letzten Kamera-Abgleich.
 
-Der Sensor **Status** zeigt unter `calibration`, ob eigenes Kameramodell,
-Druckkopf-Bibliothek und Leerplatten erkannt wurden (`mode: full` oder `parts_only`).
+### Kamera-Abgleich
+
+Bei jedem Druck vergleicht die Integration die erwarteten Umrisse mit dem Kamerabild und
+misst einen möglichen Versatz in Pixeln (`calibration.alignment`). Der Abgleich ist
+normalerweise „ok“. Bei einem deutlichen Versatz kann er in den Optionen übernommen
+werden; er wird dann als `shift_u`/`shift_v` in `camera.json` gespeichert.
+
+### Optionen → Kalibrierung
+
+Unter **Konfigurieren → Kalibrierung** gibt es:
+
+- **Status** der verwendeten Kalibrierung und des letzten Kamera-Abgleichs
+- **Kalibrierbilder beim nächsten Druck aufnehmen:** speichert bis zu acht Stills mit
+  Schicht, Teilwerten und Abgleich unter `/config/bambu_print_guard/capture/`; der
+  Schalter geht am Druckende wieder aus
+- **Zuletzt gemessenen Kamera-Versatz übernehmen**
+- **Kalibrierpaket als ZIP exportieren:** Kamera-, Druckkopf-, Platten-, Abgleich- und
+  Aufnahmedaten landen als `calibration.zip` unter
+  `http://<home-assistant>:8123/bambu_print_guard/calibration.zip`
+- **Kalibrierpaket importieren:** ein solches ZIP wieder einlesen; die Dateien
+  überschreiben die eingebauten Werte
+
+Ein Kalibrierdruck mit dem Originalprojekt ist damit nicht mehr erforderlich.
 
 ## Entitäten
 
@@ -161,13 +182,15 @@ action:
 - Die ersten **10 Schichten** werden nicht bewertet; während einer Pause und während
   eines Filamentwechsels ebenfalls nicht.
 - Die Prüfung „Filament an falscher Stelle“ braucht **helles Filament** (getestet mit
-  Weiß auf strukturierter Platte) und die Leerplatten-Bibliothek deines Plattentyps.
+  Weiß auf strukturierter Platte). Das leere Druckbett lernt die Integration selbst.
 - Ein Cloud-Link ist nur etwa **eine Stunde** gültig. Wird die Integration erst während
   eines laufenden Cloud-Drucks gestartet, fehlt die Bestätigung des Druckstarts; dann
   muss die Datei per FTP auf der Karte liegen.
 - **Teststand:** Die Einheitstests laufen mit simuliertem Drucker, aufgezeichneten
-  G-Code-Dateien und selbst erzeugten Bildern. Auf einem echten P1S und in einer echten
-  Home-Assistant-Installation wurde die Integration noch nicht ausprobiert.
+  G-Code-Dateien und selbst erzeugten Bildern. Die eingebauten P1S-Masken und der
+  automatische Kamera-Abgleich sind aus dem eingebauten Kameramodell abgeleitet. Auf
+  einem echten P1S und in einer echten Home-Assistant-Installation wurde die Integration
+  noch nicht ausprobiert.
 
 ## Entwicklung und Tests
 
@@ -183,8 +206,11 @@ einen simulierten Drucker (MQTT, Projekt-Echo, FTPS, Kamera) und den übernommen
 Prüfkern aus `3d-print-monitor`. Zusätzlich gibt es Tests mit echtem Home-Assistant-
 Kern (`test_ha_setup.py`, `test_manager_ha.py`): Einrichtung, Entitäten, Konfigurations-
 und Optionsdialog, Kamerabild über eine vorhandene Kamera-Entität ohne eigene
-Kameraverbindung, automatische Erkennung der `ha-bambulab`-Kamera, Alarm ohne Pause und
-Cloud-Link-Rückfallebene. Sie brauchen `pytest-homeassistant-custom-component` und
+Kameraverbindung, automatische Erkennung der `ha-bambulab`-Kamera, Alarm ohne Pause,
+Cloud-Link-Rückfallebene, Kalibrierungsexport/-import und die Aufnahme von
+Kalibrierbildern. `test_calibration.py` prüft die eingebaute Druckkopf-Maske aus dem
+G-Code, den selbstlernenden Druckbett-Abgleich (ohne Leerplatten-Datei), die
+Kamera-Abgleichsmessung und ZIP-Export/Import. Sie brauchen `pytest-homeassistant-custom-component` und
 werden sonst übersprungen. GitHub Actions prüfen Hassfest, HACS-Validierung und die Tests.
 
 Lizenz: MIT, siehe [LICENSE](LICENSE) und [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
