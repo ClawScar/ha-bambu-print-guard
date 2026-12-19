@@ -9,14 +9,19 @@ CONF_SERIAL = "serial"
 CONF_ACCESS_CODE = "access_code"
 CONF_NOTIFY_SERVICE = "notify_service"
 CONF_CAMERA_ENTITY = "camera_entity"
+CONF_CALIBRATE_NEXT = "calibrate_next"
 
 EVENT_ALERT = f"{DOMAIN}_alert"
 PLATFORMS = ["binary_sensor", "sensor"]
 
-# Calibration files live in <config>/bambu_print_guard/:
-#   camera.json             fitted camera (else the built-in P1S model is used)
-#   toolhead-library.npz    toolhead stills library (needed for the full checks)
+# Optional calibration files in <config>/bambu_print_guard/ override the built-in P1S
+# pack (camera model, projected toolhead masks, and a plate map learned online):
+#   camera.json             fitted camera model
+#   toolhead-library.npz    toolhead stills library from the original project
 #   plates/<type>.npz       empty-plate libraries, one per plate type
+#   alignment.json          last measured camera offset
+#   capture/                stills from a calibration capture
+#   alerts/calibration.zip  exported calibration pack
 CALIBRATION_DIR = DOMAIN
 
 ALERT_TITLE = "Bambu Print Guard"

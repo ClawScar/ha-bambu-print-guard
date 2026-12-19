@@ -36,6 +36,8 @@ class Camera:
     k4: float = 0.0
     width: int = 1280
     height: int = 720
+    shift_u: float = 0.0  # pixels: small measured correction of the projection
+    shift_v: float = 0.0
 
     NAMES = ("x", "y", "z", "yaw", "pitch", "roll", "f", "u0", "v0", "k1", "k2", "k3",
              "k4")
@@ -84,13 +86,14 @@ class Camera:
         r = self.radius(theta)
         scale = np.divide(r, rho, out=np.zeros_like(r), where=rho > 1e-12)
         zc = np.where(theta > self.theta_max(), -1.0, zc)
-        return self.u0 + xc * scale, self.v0 + yc * scale, zc
+        return (self.u0 + self.shift_u + xc * scale,
+                self.v0 + self.shift_v + yc * scale, zc)
 
     def rays(self, u, v):
         """Unit vectors, in printer coordinates, along the rays through pixels (u, v): the
         inverse of project()."""
-        du = np.asarray(u, dtype=float) - self.u0
-        dv = np.asarray(v, dtype=float) - self.v0
+        du = np.asarray(u, dtype=float) - (self.u0 + self.shift_u)
+        dv = np.asarray(v, dtype=float) - (self.v0 + self.shift_v)
         r = np.hypot(du, dv)
         t = np.linspace(0.0, min(self.theta_max(), 0.99 * math.pi), 4001)
         theta = np.interp(r, self.radius(t), t)
