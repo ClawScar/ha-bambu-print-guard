@@ -39,11 +39,25 @@ REACH = 3  # px either side of an expected edge to look for the still's edge
 CONTRAST = 4.0  # an edge counts as seen when this many times the frame's median gradient
 
 
+def _median3(g, chunk=96):
+    """A 3 x 3 median filter, same result as scipy's median_filter(g, 3), in strips to
+    keep the temporary small."""
+    h, w = g.shape
+    pad = np.pad(g, 1, mode="symmetric")
+    out = np.empty_like(g)
+    for y in range(0, h, chunk):
+        y1 = min(h, y + chunk)
+        stack = np.stack([pad[y + dy:y1 + dy, dx:dx + w]
+                          for dy in range(3) for dx in range(3)])
+        out[y:y1] = np.partition(stack, 4, axis=0)[4]
+    return out
+
+
 def gradient(rgb):
     """The still's brightness gradient, after filters that quiet the textured plate's
     glints."""
     g = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
-    g = ndi.gaussian_filter(ndi.median_filter(g, 3), 1.0)
+    g = ndi.gaussian_filter(_median3(g), 1.0)
     return ndi.sobel(g, axis=1), ndi.sobel(g, axis=0)
 
 
@@ -93,8 +107,7 @@ def score(tp, cam, still_path, layer, clear=CLEAR, shift=(0.0, 0.0), save=None,
     pts, normals, feats = render_layer.surface_points(tp, layer, first=1)
     pts[:, 0] += shift[0]
     pts[:, 1] += shift[1]
-    colors = np.full((len(pts), 3), 200.0)
-    _, covered, height = render_layer.render(cam, pts, normals, colors)
+    _, covered, height = render_layer.render(cam, pts, normals, None)
     image = Image.open(still_path).convert("RGB")
     rgb = np.asarray(image)
     gx, gy = gradient(rgb)
