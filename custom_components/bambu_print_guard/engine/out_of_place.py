@@ -15,12 +15,14 @@ The empty scene stops learning around a patch, so something that stays isn't abs
 what was learned about the plate moves down with it. A part that failed or was skipped is
 no longer expected, so one that only shifted shows up whole.
 
-It needs filament brighter than the plate. It was tested with white filament on the
-textured plate only.
+The search runs on half-size stills and masks, which are four times smaller. It needs
+filament brighter than the plate. It was tested with white filament on the textured plate
+only.
 """
 import math
 
 import numpy as np
+from PIL import Image
 from scipy import ndimage as ndi
 
 from . import empty_plate
@@ -37,6 +39,43 @@ NOISE = 3.5  # times the usual change at a pixel or near it
 LEARNED = 5  # views of a pixel before it is judged
 CORE = 300  # px of parts in the open, at least, to measure the filament's color
 SPACE_STEP = 0.5  # mm: the space mask is rounded up to this height step, so nearby layers share it
+LOWER_STEP = 0.5  # mm: the learned plate moves down in steps this large
+HALF = 2  # the search works at half the camera's width and height
+MARGIN_H = max(1, MARGIN // HALF)  # the same margins at half size
+AREA_H = max(1, -(-AREA // (HALF * HALF)))  # a patch of AREA pixels at half size
+LONG_H = max(1, -(-LONG // HALF))
+CORE_H = max(1, -(-CORE // (HALF * HALF)))
+
+
+def _small(image):
+    """A still (PIL image or RGB array) at half size, as float32 RGB."""
+    if isinstance(image, Image.Image):
+        w, h = image.size
+        im = image.resize((max(1, w // HALF), max(1, h // HALF)), Image.BOX)
+        return np.asarray(im.convert("RGB") if im.mode != "RGB" else im, np.float32)
+    a = np.asarray(image, np.float32)
+    h, w = a.shape[0] // HALF, a.shape[1] // HALF
+    return a[:2 * h, :2 * w].reshape(h, HALF, w, HALF, 3).mean((1, 3))
+
+
+def _small_mask(mask, shape):
+    """A full-size boolean mask at half size: a half-size pixel is set if any of its
+    full-size pixels is set."""
+    h, w = shape
+    m = np.asarray(mask, bool)
+    if m.shape == (h, w):
+        return m
+    return m[:2 * h, :2 * w].reshape(h, HALF, w, HALF).any((1, 3))
+
+
+def _full(mask, shape):
+    """A half-size boolean mask back at full size."""
+    h, w = shape
+    out = np.zeros((h, w), bool)
+    rep = np.repeat(np.repeat(mask, HALF, 0), HALF, 1)
+    rep = rep[:h, :w]
+    out[:rep.shape[0], :rep.shape[1]] = rep
+    return out
 
 
 class Finder:
@@ -46,37 +85,47 @@ class Finder:
         self.job, self.cam = job, job.cam
         self.plate = plate if plate is not None else empty_plate.OnlinePlate(job.cam)
         self.online = plate is None
-        self.shape = self.cam.height, self.cam.width
+        self.full_shape = self.cam.height, self.cam.width
+        self.shape = max(1, self.cam.height // HALF), max(1, self.cam.width // HALF)
         self.empty = self.noise = self.axis = self.down = None
         self.count, self.views = np.zeros((2, *self.shape), np.float32)
-        self.marks = np.zeros(self.shape, bool)
-        v, u = np.mgrid[0:self.cam.height, 0:self.cam.width]
-        self.rays = self.cam.rays(u + 0.5, v + 0.5).astype(np.float32)
+        self.marks = np.zeros(self.full_shape, bool)
+        v, u = np.mgrid[0:self.shape[0], 0:self.shape[1]]
+        self.rays = self.cam.rays(
+            u * HALF + 0.5 * HALF, v * HALF + 0.5 * HALF
+        ).astype(np.float32)
         self._space = None, None
+        self._w = None
+        self._geo_key = None
+        self._geo_body = self._geo_core = self._geo_near = None
 
     def space(self, h):
         """Pixels that look into the space over the plate, from the nozzle's plane down h
-        mm. The mask is computed for the next SPACE_STEP up, so nearby heights share it
-        and the region is never smaller than the still's."""
+        mm, at half size. The mask is computed for the next SPACE_STEP up, so nearby
+        layers share it and the region is never smaller than the still's."""
         h = round(math.ceil(round(h / SPACE_STEP, 6)) * SPACE_STEP, 2)
         if self._space[0] != h:
-            g, z = np.arange(0, PLATE + 0.5, 0.5), np.arange(-h, 0.25, 0.25)
+            g, z = np.arange(0, PLATE + 0.5, 1.0), np.arange(-h, 0.25, 0.5)
             x, y = np.meshgrid(g, g)
             pts = [np.c_[x.ravel(), y.ravel(), np.full(x.size, -h)]]
             s, t = (a.ravel() for a in np.meshgrid(g, z))
             for side in (0.0, PLATE):
                 pts += [np.c_[np.full(s.size, side), s, t], np.c_[s, np.full(s.size, side), t]]
             u, v, depth = self.cam.project(np.concatenate(pts))
-            k = (depth > 1) & (u >= 0) & (u < self.shape[1]) & (v >= 0) & (v < self.shape[0])
+            u, v = u / HALF, v / HALF
+            sh, sw = self.shape
+            k = (depth > 1) & (u >= 0) & (u < sw) & (v >= 0) & (v < sh)
             out = np.zeros(self.shape, bool)
             out[v[k].astype(int), u[k].astype(int)] = True
-            out = ndi.binary_closing(np.pad(out, 8), iterations=5)
-            self._space = h, fill_holes(out)[8:-8, 8:-8]
+            out = ndi.binary_closing(np.pad(out, 4), iterations=3)
+            self._space = h, fill_holes(out)[4:-4, 4:-4]
         return self._space[1]
 
     def lower(self, h):
         """Move what was learned about the plate down with it, to h mm below the
-        nozzle."""
+        nozzle. Only the nearest LOWER_STEP counts, so nearby layers share the move."""
+        step = LOWER_STEP
+        h = round(round(float(h) / step) * step, 2)
         if self.down is not None and h != self.down:
             far = (-h - self.cam.z) / np.minimum(self.rays[..., 2], -1e-6)
             x = self.cam.x + far * self.rays[..., 0]
@@ -84,7 +133,7 @@ class Finder:
             ok = ((self.rays[..., 2] < -1e-4) & (x > -RIM) & (x < PLATE + RIM)
                   & (y > -RIM) & (y < PLATE + RIM))
             u, v, depth = self.cam.project(np.c_[x[ok], y[ok], np.full(ok.sum(), -self.down)])
-            at = np.array([v - 0.5, u - 0.5])
+            at = np.array([v / HALF - 0.5, u / HALF - 0.5])
             k = ((depth > 1) & (at >= 0).all(0) & (at[0] <= self.shape[0] - 1)
                  & (at[1] <= self.shape[1] - 1))
             rows, cols = (i[k] for i in np.nonzero(ok))
@@ -108,47 +157,61 @@ class Finder:
     def forget(self):
         """Take whatever is there now as part of the empty scene, after a pause: whoever
         resumed the print has seen it."""
-        near = ndi.binary_dilation(self.marks, iterations=10)
+        marks = _small_mask(self.marks, self.shape)
+        near = ndi.binary_dilation(marks, iterations=5)
         self.count[near] = self.views[near] = 0
         self.marks[:] = False
+
+    def _geometry(self, layer, gone):
+        """The expected parts' masks at half size, reused while the layer is unchanged."""
+        key = layer, tuple(sorted(gone))
+        if key != self._geo_key:
+            body_full = self.job.body(layer, gone)
+            body = _small_mask(body_full, self.shape)
+            self._geo_key = key
+            self._geo_body = body
+            self._geo_core = ndi.binary_erosion(body, iterations=MARGIN_H)
+            self._geo_near = ndi.binary_dilation(body, iterations=MARGIN_H)
+        return self._geo_body, self._geo_core, self._geo_near
 
     def seed(self, image, layer, hidden):
         """Let the online plate map learn from an early still that isn't judged yet."""
         if not self.online:
             return
-        a = ndi.gaussian_filter(np.asarray(image, np.float32), (0.8, 0.8, 0))
-        body = self.job.body(layer)
-        near = ndi.binary_dilation(body, iterations=MARGIN)
-        clear = ~near & ~ndi.binary_dilation(hidden, iterations=3)
+        a = ndi.gaussian_filter(_small(image), (0.5, 0.5, 0))
+        hidden_h = _small_mask(hidden, self.shape)
+        body = _small_mask(self.job.body(layer), self.shape)
+        near = ndi.binary_dilation(body, iterations=MARGIN_H)
+        clear = ~near & ~ndi.binary_dilation(hidden_h, iterations=MARGIN_H)
         h = self.job.height(layer)
         where = self.space(h)
-        self.plate.observe(a, h, hidden, clear & where)
+        self.plate.observe_small(a.mean(-1), h, hidden_h, clear & where)
 
     def add(self, image, layer, hidden, gone=()):
         """Take in a still: the pixels that are out of place. layer: the last finished
         layer; hidden: the pixels that the toolhead may cover; gone: the parts that aren't
         expected any more."""
-        a = ndi.gaussian_filter(np.asarray(image, np.float32), (0.8, 0.8, 0))
-        body = self.job.body(layer, gone)
-        core = ndi.binary_erosion(body, iterations=4) & ~hidden
-        near = ndi.binary_dilation(body, iterations=MARGIN)
-        clear = ~near & ~ndi.binary_dilation(hidden, iterations=3)
+        a = ndi.gaussian_filter(_small(image), (0.5, 0.5, 0))
+        hidden_h = _small_mask(hidden, self.shape)
+        body, core0, near = self._geometry(layer, gone)
+        core = core0 & ~hidden_h
+        clear = ~near & ~ndi.binary_dilation(hidden_h, iterations=MARGIN_H)
         if self.empty is None:
             self.empty, self.noise = a.copy(), np.full(self.shape, 0.1, np.float32)
         h = self.job.height(layer)
         self.lower(h)
         where = self.space(h)
-        if core.sum() < CORE:
-            self.marks = np.zeros(self.shape, bool)
+        if core.sum() < CORE_H:
+            self.marks = np.zeros(self.full_shape, bool)
             if self.online:
-                self.plate.observe(a, h, hidden, clear & where)
+                self.plate.observe_small(a.mean(-1), h, hidden_h, clear & where)
             return self.marks
         off, filament = a - self.empty, np.median(a[core], axis=0)
         share = self.toward(off, filament, clear & where)
         # Not the parts' edges, which change at every layer.
-        usual = ndi.maximum_filter(np.where(near, 0, self.noise), 7)
+        usual = ndi.maximum_filter(np.where(near, 0, self.noise), 3)
         lift = off.mean(-1)
-        limit = self.plate.limit(a, h, hidden, learn=clear & where)
+        limit = self.plate.limit_small(a.mean(-1), h, hidden_h, learn=clear & where)
         if limit is not None:
             lift = np.minimum(lift, a.mean(-1) - limit)
         odd = (clear & where & (share > np.maximum(SHARE, NOISE * usual))
@@ -157,8 +220,8 @@ class Finder:
         fade = clear & ~odd
         self.views[fade] = np.maximum(self.views[fade] - 2, 0)
         self.views[near] = 0
-        out = patches(self.views >= KEEP)
-        learn = clear if not out.any() else clear & ~ndi.binary_dilation(out, iterations=5)
+        out = patches(self.views >= KEEP, AREA_H, LONG_H, 1)
+        learn = clear if not out.any() else clear & ~ndi.binary_dilation(out, iterations=3)
         fresh = clear & (self.count < LEARNED)  # take what was never seen before as it is
         rate = np.where(fresh, 1 / (self.count + 1), np.where(learn, RATE, 0))
         # One still can only teach so much, or a sudden change would raise its own limit
@@ -169,13 +232,45 @@ class Finder:
         self.noise += (seen - self.noise) * np.where(learn, RATE, 0).astype(np.float32)
         self.count[clear] += 1
         # Grow each patch up to the part it touches, through the margin left out above.
-        into = ~body & ~hidden & (share > SHARE) & (lift > LIFT)
+        into = ~body & ~hidden_h & (share > SHARE) & (lift > LIFT)
         if out.any():
-            out = ndi.binary_dilation(out, iterations=MARGIN + 4, mask=into | out)
+            out = ndi.binary_dilation(out, iterations=MARGIN_H + 2, mask=into | out)
         if self.online:
-            self.plate.observe(a, h, hidden, clear & where, odd=odd)
-        self.marks = out
-        return out
+            self.plate.observe_small(a.mean(-1), h, hidden_h, clear & where, odd=odd)
+        self.marks = self._confirm(image, out, limit, filament) if out.any() else np.zeros(
+            self.full_shape, bool)
+        return self.marks
+
+    def _confirm(self, image, out, limit, filament):
+        """Check a half-size candidate patch on the full-size still: a candidate must also
+        be clearly brighter than the plate and close to the filament's color there."""
+        if self._w is None:
+            return _full(out, self.full_shape)
+        fh, fw = self.full_shape
+        cand = _full(out, self.full_shape)
+        ys, xs = np.nonzero(cand)
+        if not len(xs):
+            return cand
+        y0, y1 = max(0, int(ys.min()) - 2), min(fh, int(ys.max()) + 3)
+        x0, x1 = max(0, int(xs.min()) - 2), min(fw, int(xs.max()) + 3)
+        if isinstance(image, Image.Image):
+            rgb = np.asarray(image.convert("RGB"), np.float32)
+        else:
+            rgb = np.asarray(image, np.float32)
+        rgb = rgb[y0:y1, x0:x1]
+        empty = np.repeat(np.repeat(self.empty, HALF, 0), HALF, 1)[:fh, :fw]
+        empty = empty[y0:y1, x0:x1]
+        off = rgb - empty
+        w = self._w
+        share = (off @ w) / np.maximum(filament @ w - empty @ w, 0.25 * (filament @ w))
+        lift = off.mean(-1)
+        if limit is not None:
+            cap = np.repeat(np.repeat(limit, HALF, 0), HALF, 1)[:fh, :fw]
+            lift = np.minimum(lift, rgb.mean(-1) - cap[y0:y1, x0:x1])
+        ok = cand[y0:y1, x0:x1] & (share > SHARE) & (lift > LIFT)
+        marks = np.zeros(self.full_shape, bool)
+        marks[y0:y1, x0:x1] = ok
+        return marks
 
     def toward(self, off, filament, where):
         """How far each pixel is from the empty scene toward the filament's color (0 to
@@ -192,17 +287,18 @@ class Finder:
             return np.zeros(self.shape, np.float32)
         usual = np.median(self.empty.reshape(-1, 3)[::7][sample], axis=0)
         w = np.linalg.solve(self.axis, filament - usual).astype(np.float32)
+        self._w = w
         return (off @ w) / np.maximum(filament @ w - self.empty @ w, 0.25 * (filament @ w))
 
 
-def patches(held):
-    """The pixels that belong to patches of at least AREA pixels, LONG or more across."""
+def patches(held, area=AREA, long=LONG, grow=2):
+    """The pixels that belong to patches of at least area pixels, long or more across."""
     if not held.any():
         return np.zeros_like(held)
-    lab, _ = ndi.label(ndi.binary_dilation(held, iterations=2))
+    lab, _ = ndi.label(ndi.binary_dilation(held, iterations=grow))
     out = np.zeros_like(held)
     for i, s in enumerate(ndi.find_objects(lab), 1):
         q = held[s] & (lab[s] == i)
-        if q.sum() >= AREA and max(q.shape) >= LONG:
+        if q.sum() >= area and max(q.shape) >= long:
             out[s] |= q
     return out

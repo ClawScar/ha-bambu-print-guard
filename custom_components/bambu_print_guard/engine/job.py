@@ -1,6 +1,6 @@
 """A print job as the camera should see it, part by part: which pixels each object on the
-plate should cover at a layer, and which outline edges it should show.
-"""
+plate should cover at a layer, and which outline edges it should show."""
+import bisect
 import dataclasses
 import math
 
@@ -21,6 +21,45 @@ SHELL = ("Outer wall", "Overhang wall", "Top surface", "Bottom surface", "Bridge
 SUPPORTS = ("Support", "Support interface", "Support transition")
 WHOLE = "the print"  # the one part of a job whose G-code doesn't label its objects
 LOOSE = "unlabeled"  # what is printed outside any object: a skirt, a prime tower
+
+
+class _Points:
+    """One part's surface points, built one layer at a time and kept at absolute Z."""
+
+    def __init__(self, tp, step):
+        self.tp, self.step = tp, step
+        order = np.argsort(tp.layer, kind="stable")
+        layers = tp.layer[order]
+        unique, starts = np.unique(layers, return_index=True)
+        ends = np.r_[starts[1:], len(order)] if len(starts) else np.array([], int)
+        self.order = order
+        self.keys = [int(k) for k in unique]
+        self.spans = [(int(a), int(b)) for a, b in zip(starts, ends)]
+        self.taken = 0
+        self.ends = []
+        self.buf = np.zeros((0, 3))
+        self.size = 0
+
+    def points(self, layer):
+        """The points of every layer up to the given one, as a view."""
+        want = bisect.bisect_right(self.keys, layer)
+        while self.taken < want:
+            a, b = self.spans[self.taken]
+            k = self.keys[self.taken]
+            sub = self.tp.take(self.order[a:b])
+            pts, _, _ = render_layer.surface_points(sub, k, self.step, first=1)
+            pts[:, 2] += sub.nozzle_z(k)  # cached at absolute Z
+            need = self.size + len(pts)
+            if need > len(self.buf):
+                grown = np.empty((max(1024, 2 * len(self.buf), need), 3))
+                grown[:self.size] = self.buf[:self.size]
+                self.buf = grown
+            self.buf[self.size:need] = pts
+            self.size = need
+            self.taken += 1
+            self.ends.append(self.size)
+        n = self.ends[want - 1] if want else 0
+        return self.buf[:n]
 
 
 class Job:
@@ -44,6 +83,8 @@ class Job:
                 self.parts[name] = ((self.tp.x0[m].min() + self.tp.x0[m].max()) / 2,
                                     (self.tp.y0[m].min() + self.tp.y0[m].max()) / 2)
         self._scenes = {}
+        self._part_tp: dict = {}
+        self._geom: dict = {}
 
     @property
     def checked(self):
@@ -70,26 +111,54 @@ class Job:
             self._scenes[key] = self._draw(layer, scale, self.bare if bare else self.shell)
         return self._scenes[key]
 
+    def _points(self, shell, name, step):
+        """The part's points, cached and extended by one layer when a new one is asked
+        for, instead of sampling the whole part again."""
+        variant = shell is self.bare
+        key = variant, name, step
+        cache = self._geom.get(key)
+        if cache is None:
+            part_key = variant, name
+            one = self._part_tp.get(part_key)
+            if one is None:
+                one = shell.select(shell.obj == self._label_of[name])
+                self._part_tp[part_key] = one
+            cache = self._geom[key] = _Points(one, step)
+        return cache.points
+
     def _draw(self, layer, scale, shell):
         cam = enlarge(self.cam, scale)
-        out, front = {}, np.zeros((cam.height, cam.width), bool)
+        h, w = cam.height, cam.width
+        z_nozzle = self.tp.nozzle_z(layer)
+        out, front = {}, np.zeros((h, w), bool)
+        margin = 8 + int(math.ceil(8 * scale))  # blank room around a part's render
         for name in sorted(self.parts, key=self.distance):
-            label = self._label_of[name]
-            one = shell.select(shell.obj == label)
-            if not (one.layer <= layer).any():
+            points = self._points(shell, name, STEP / scale)
+            pts = points(layer)
+            if not len(pts):
                 continue
-            pts, normals, _ = render_layer.surface_points(one, layer, STEP / scale, first=1)
-            _, cov, z = render_layer.render(cam, pts, normals)
+            _, cov0, z0 = render_layer.render(cam, pts, None, dz=-z_nozzle)
+            if not cov0.any():
+                continue
+            # Work on the part's own window: the full-frame filters and nearest-pixel
+            # lookup are then only paid for the part's size, with the same result.
+            ys, xs = np.nonzero(cov0)
+            y0, y1 = max(0, int(ys.min()) - margin), min(h, int(ys.max()) + margin + 1)
+            x0, x1 = max(0, int(xs.min()) - margin), min(w, int(xs.max()) + margin + 1)
+            cw = cov0[y0:y1, x0:x1]
             cov = render_layer.fill_holes(
-                ndi.binary_closing(np.pad(cov, 4), iterations=2 * scale)
-            )
-            cov = cov[4:-4, 4:-4]
-            near = ndi.distance_transform_edt(np.isnan(z), return_distances=False,
+                ndi.binary_closing(np.pad(cw, 4), iterations=2 * scale)
+            )[4:-4, 4:-4]
+            zw = z0[y0:y1, x0:x1]
+            near = ndi.distance_transform_edt(np.isnan(zw), return_distances=False,
                                               return_indices=True)
-            xs, ys, nx, ny = compare.expected_edges(cov, z[tuple(near)], CLEAR, DEPTH)
-            k = ~front[ys, xs]
-            out[name] = cov, (xs[k], ys[k], nx[k], ny[k])
-            front |= ndi.binary_dilation(cov, iterations=3 * scale)
+            ex, ey, nx, ny = compare.expected_edges(cov, zw[tuple(near)], CLEAR, DEPTH)
+            ex, ey = ex + x0, ey + y0
+            k = ~front[ey, ex]
+            full = np.zeros((h, w), bool)
+            full[y0:y1, x0:x1] = cov
+            out[name] = full, (ex[k], ey[k], nx[k], ny[k])
+            front[y0:y1, x0:x1] |= ndi.binary_dilation(cov, iterations=3 * scale)
         return out
 
     def body(self, layer, gone=()):
