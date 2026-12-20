@@ -347,6 +347,8 @@ class GcodeHead:
     def _motion(self, layer, skip):
         key = layer, tuple(skip)
         if key not in self._paths:
+            if len(self._paths) > 8:  # old layers are never asked for again
+                del self._paths[next(iter(self._paths))]
             m = self.path.layer(layer, skip)
             if len(m) < 2:
                 self._paths[key] = (np.zeros((0, 2)), 0.0)
@@ -398,7 +400,7 @@ class GcodeHead:
         else:
             out = ndi.binary_dilation(
                 silhouette(self.cam, BODY, places, frame), iterations=self.GROW)
-        if len(self._cache) > 24:
+        if len(self._cache) > 6:
             self._cache.pop(next(iter(self._cache)))
         self._cache[key] = out
         return out
