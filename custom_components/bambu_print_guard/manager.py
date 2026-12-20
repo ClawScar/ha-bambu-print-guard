@@ -29,7 +29,8 @@ from .fetch import FetchError, plate_hint, read_job_text
 _LOGGER = logging.getLogger(__name__)
 
 ACTIVE_STATUSES = ("prepare", "running", "pause")
-LOOP = 1.0  # seconds between looks at the printer's state
+LOOP = 1.0  # seconds between looks at the printer's state while a print is active
+IDLE_LOOP = 5.0  # seconds between looks while no print is running (news wakes at once)
 CHECK_INTERVAL = 10.0  # seconds between two image checks at least (keeps the Pi cool)
 FETCH_DEADLINE = 600.0  # seconds we keep trying to get the G-code of a starting print
 FETCH_RETRY = 8.0  # seconds between attempts
@@ -116,6 +117,7 @@ class PrintGuardManager:
         self._stop = threading.Event()
         self._main: threading.Thread | None = None
         self._session: PrintSession | None = None
+        self._calibration_cache: dict[str, Any] | None = None
         self._idle: dict[str, Any] = self._idle_snapshot()
         self._last_snapshot: dict[str, Any] | None = None
         self._last_connected = time.time()
@@ -252,14 +254,16 @@ class PrintGuardManager:
 
     # ------------------------------------------------------------------ snapshots
 
-    def _calibration_status(self) -> dict[str, Any]:
+    def _calibration_status(self, force: bool = False) -> dict[str, Any]:
+        if self._calibration_cache is not None and not force:
+            return dict(self._calibration_cache)
         from .engine.calibration import load_alignment
 
         cam = (self.base_dir / "camera.json").is_file()
         lib = (self.base_dir / "toolhead-library.npz").is_file()
         plates = any((self.base_dir / "plates").glob("*.npz")) if (self.base_dir / "plates").is_dir() else False
         options = getattr(self.entry, "options", None) or {}
-        return {
+        self._calibration_cache = {
             "camera": "custom" if cam else "default_p1s",
             "toolhead": "custom" if lib else "builtin",
             "plates": "custom" if plates else "online",
@@ -267,6 +271,7 @@ class PrintGuardManager:
             "alignment": load_alignment(self.base_dir),
             "calibrate_next": bool(options.get(CONF_CALIBRATE_NEXT, False)),
         }
+        return dict(self._calibration_cache)
 
     def _idle_snapshot(self, **overrides: Any) -> dict[str, Any]:
         snap = initial_snapshot()
@@ -368,7 +373,7 @@ class PrintGuardManager:
                     )
                 self._publish(self._snapshot(s, now))
                 self._prev_status = None
-                self._stop.wait(LOOP)
+                self._wait_next()
                 continue
             self._last_connected, self._gone_told = now, False
             session = self._session
@@ -388,7 +393,16 @@ class PrintGuardManager:
                 self._finish_session(status, s)
             self._prev_status = status
             self._publish(self._snapshot(s, now))
+            self._wait_next()
+
+    def _wait_next(self) -> None:
+        """Wait for the next look. While no print runs, wait longer and wake at once when
+        the printer reports something; during a print, poll once a second."""
+        if self._session is not None:
             self._stop.wait(LOOP)
+            return
+        self._printer.wake.wait(IDLE_LOOP)
+        self._printer.wake.clear()
 
     def _start_session(self, task: str, s: dict[str, Any], now: float) -> PrintSession:
         session = PrintSession(
@@ -396,7 +410,7 @@ class PrintGuardManager:
             started=now,
             layers=s.get("layers"),
             layer=s.get("layer"),
-            calibration=self._calibration_status(),
+            calibration=self._calibration_status(force=True),
         )
         options = getattr(self.entry, "options", None) or {}
         if options.get(CONF_CALIBRATE_NEXT):
@@ -481,6 +495,7 @@ class PrintGuardManager:
         else:
             verdict, problem, text = "idle", False, ""
             _LOGGER.info("Druck beendet (%s): %s", status, session.task)
+        calibration = self._calibration_status(force=True)
         with self._lock:
             self._idle = self._idle_snapshot(
                 verdict=verdict,
@@ -495,7 +510,7 @@ class PrintGuardManager:
                 min_score=session.min_score,
                 source=session.source,
                 last_alert=session.last_alert,
-                calibration=session.calibration or self._calibration_status(),
+                calibration=calibration,
             )
 
     # ------------------------------------------------------------------ G-code fetch
