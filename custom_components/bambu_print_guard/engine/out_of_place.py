@@ -18,10 +18,13 @@ no longer expected, so one that only shifted shows up whole.
 It needs filament brighter than the plate. It was tested with white filament on the
 textured plate only.
 """
+import math
+
 import numpy as np
 from scipy import ndimage as ndi
 
 from . import empty_plate
+from .render_layer import fill_holes
 
 PLATE = 256.0  # mm: the printable area's sides
 RIM = 12.0  # mm around it that moves with the plate
@@ -33,6 +36,7 @@ STEP = 15.0  # the most brightness one still can teach
 NOISE = 3.5  # times the usual change at a pixel or near it
 LEARNED = 5  # views of a pixel before it is judged
 CORE = 300  # px of parts in the open, at least, to measure the filament's color
+SPACE_STEP = 0.5  # mm: the space mask is rounded up to this height step, so nearby layers share it
 
 
 class Finder:
@@ -47,12 +51,14 @@ class Finder:
         self.count, self.views = np.zeros((2, *self.shape), np.float32)
         self.marks = np.zeros(self.shape, bool)
         v, u = np.mgrid[0:self.cam.height, 0:self.cam.width]
-        self.rays = self.cam.rays(u + 0.5, v + 0.5)
+        self.rays = self.cam.rays(u + 0.5, v + 0.5).astype(np.float32)
         self._space = None, None
 
     def space(self, h):
         """Pixels that look into the space over the plate, from the nozzle's plane down h
-        mm."""
+        mm. The mask is computed for the next SPACE_STEP up, so nearby heights share it
+        and the region is never smaller than the still's."""
+        h = round(math.ceil(round(h / SPACE_STEP, 6)) * SPACE_STEP, 2)
         if self._space[0] != h:
             g, z = np.arange(0, PLATE + 0.5, 0.5), np.arange(-h, 0.25, 0.25)
             x, y = np.meshgrid(g, g)
@@ -65,7 +71,7 @@ class Finder:
             out = np.zeros(self.shape, bool)
             out[v[k].astype(int), u[k].astype(int)] = True
             out = ndi.binary_closing(np.pad(out, 8), iterations=5)
-            self._space = h, ndi.binary_fill_holes(out)[8:-8, 8:-8]
+            self._space = h, fill_holes(out)[8:-8, 8:-8]
         return self._space[1]
 
     def lower(self, h):
@@ -73,10 +79,11 @@ class Finder:
         nozzle."""
         if self.down is not None and h != self.down:
             far = (-h - self.cam.z) / np.minimum(self.rays[..., 2], -1e-6)
-            xy = np.array([self.cam.x, self.cam.y]) + far[..., None] * self.rays[..., :2]
-            ok = ((self.rays[..., 2] < -1e-4) & (xy > -RIM).all(-1)
-                  & (xy < PLATE + RIM).all(-1))
-            u, v, depth = self.cam.project(np.c_[xy[ok], np.full(ok.sum(), -self.down)])
+            x = self.cam.x + far * self.rays[..., 0]
+            y = self.cam.y + far * self.rays[..., 1]
+            ok = ((self.rays[..., 2] < -1e-4) & (x > -RIM) & (x < PLATE + RIM)
+                  & (y > -RIM) & (y < PLATE + RIM))
+            u, v, depth = self.cam.project(np.c_[x[ok], y[ok], np.full(ok.sum(), -self.down)])
             at = np.array([v - 0.5, u - 0.5])
             k = ((depth > 1) & (at >= 0).all(0) & (at[0] <= self.shape[0] - 1)
                  & (at[1] <= self.shape[1] - 1))
@@ -85,8 +92,17 @@ class Finder:
             for c in range(3):
                 self.empty[rows, cols, c] = ndi.map_coordinates(self.empty[..., c], at, order=1)
             self.noise[rows, cols] = ndi.map_coordinates(self.noise, at, order=1)
+            # Nearest neighbour as map_coordinates(..., order=0) does, without its overhead.
+            r = np.floor(at[0] + 0.5).astype(np.intp)
+            c = np.floor(at[1] + 0.5).astype(np.intp)
+            inside = (r >= 0) & (r < self.shape[0]) & (c >= 0) & (c < self.shape[1])
+            r = np.clip(r, 0, self.shape[0] - 1)
+            c = np.clip(c, 0, self.shape[1] - 1)
             for a in (self.views, self.count):
-                a[rows, cols] = ndi.map_coordinates(a, at, order=0)
+                vals = a[r, c]
+                if not inside.all():
+                    vals = np.where(inside, vals, 0)
+                a[rows, cols] = vals
         self.down = h
 
     def forget(self):
@@ -105,7 +121,7 @@ class Finder:
         near = ndi.binary_dilation(body, iterations=MARGIN)
         clear = ~near & ~ndi.binary_dilation(hidden, iterations=3)
         h = self.job.height(layer)
-        where = self.space(round(h, 1))
+        where = self.space(h)
         self.plate.observe(a, h, hidden, clear & where)
 
     def add(self, image, layer, hidden, gone=()):
@@ -121,7 +137,7 @@ class Finder:
             self.empty, self.noise = a.copy(), np.full(self.shape, 0.1, np.float32)
         h = self.job.height(layer)
         self.lower(h)
-        where = self.space(round(h, 1))
+        where = self.space(h)
         if core.sum() < CORE:
             self.marks = np.zeros(self.shape, bool)
             if self.online:
@@ -142,7 +158,7 @@ class Finder:
         self.views[fade] = np.maximum(self.views[fade] - 2, 0)
         self.views[near] = 0
         out = patches(self.views >= KEEP)
-        learn = clear & ~ndi.binary_dilation(out, iterations=5)
+        learn = clear if not out.any() else clear & ~ndi.binary_dilation(out, iterations=5)
         fresh = clear & (self.count < LEARNED)  # take what was never seen before as it is
         rate = np.where(fresh, 1 / (self.count + 1), np.where(learn, RATE, 0))
         # One still can only teach so much, or a sudden change would raise its own limit
@@ -165,20 +181,24 @@ class Finder:
         """How far each pixel is from the empty scene toward the filament's color (0 to
         1), by the mix of colors that best tells filament from the scene's own changes:
         glitter, shadows, the toolhead's light."""
-        q = off[where & (self.count >= LEARNED)][::7]
+        # Every 7th pixel is plenty for the color axis and the plate's usual color.
+        sample = where.ravel()[::7]
+        q = off.reshape(-1, 3)[::7][sample]
         if len(q) > 2000:
             q = q[np.abs(q).max(-1) < 90]
             spread = q.T @ q / len(q) + 4.0 * np.eye(3)
             self.axis = spread if self.axis is None else 0.95 * self.axis + 0.05 * spread
         if self.axis is None:
             return np.zeros(self.shape, np.float32)
-        usual = np.median(self.empty[where], axis=0)
+        usual = np.median(self.empty.reshape(-1, 3)[::7][sample], axis=0)
         w = np.linalg.solve(self.axis, filament - usual).astype(np.float32)
-        return (off @ w) / np.maximum((filament - self.empty) @ w, 0.25 * (filament @ w))
+        return (off @ w) / np.maximum(filament @ w - self.empty @ w, 0.25 * (filament @ w))
 
 
 def patches(held):
     """The pixels that belong to patches of at least AREA pixels, LONG or more across."""
+    if not held.any():
+        return np.zeros_like(held)
     lab, _ = ndi.label(ndi.binary_dilation(held, iterations=2))
     out = np.zeros_like(held)
     for i, s in enumerate(ndi.find_objects(lab), 1):
