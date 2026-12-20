@@ -73,14 +73,19 @@ class Camera:
         grows = np.diff(self.radius(t)) > 0
         return float(t[np.argmin(grows)]) if not grows.all() else math.pi
 
-    def project(self, pts):
+    def project(self, pts, dz=0.0):
         """Pixel coordinates (u, v) and depth along the optical axis for an (N, 3) array
         of points. Points behind the camera, or past the angle where the lens folds back,
-        get depth <= 0."""
+        get depth <= 0. dz shifts every point along Z (printer coordinates), so cached
+        absolute heights can be projected for the nozzle's current height."""
         pts = np.asarray(pts, dtype=float)
         right, down, fwd = self.axes()
         d = pts - np.array([self.x, self.y, self.z])
         xc, yc, zc = d @ right, d @ down, d @ fwd
+        if dz:
+            xc = xc + dz * right[2]
+            yc = yc + dz * down[2]
+            zc = zc + dz * fwd[2]
         rho = np.hypot(xc, yc)
         theta = np.arctan2(rho, zc)
         r = self.radius(theta)

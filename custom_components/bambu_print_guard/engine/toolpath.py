@@ -67,6 +67,14 @@ class Toolpath:
         return Toolpath(**pick, features=self.features, layer_z=self.layer_z,
                         settings=self.settings, objects=self.objects)
 
+    def take(self, index):
+        """A Toolpath of the segments at the given array indices."""
+        pick = dict((k, getattr(self, k)[index]) for k in
+                    ("x0", "y0", "x1", "y1", "z", "width", "height", "layer", "feature",
+                     "obj", "tool"))
+        return Toolpath(**pick, features=self.features, layer_z=self.layer_z,
+                        settings=self.settings, objects=self.objects)
+
     def up_to(self, layer):
         """The segments printed by the end of the given layer."""
         return self.select(self.layer <= layer)

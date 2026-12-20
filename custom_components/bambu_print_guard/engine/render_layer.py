@@ -88,13 +88,14 @@ def surface_points(tp, layer, step=STEP, first=0):
     return pts, normals, feats
 
 
-def render(cam, pts, normals, colors=None):
+def render(cam, pts, normals, colors=None, dz=0.0):
     """Draw points as small splats with a depth buffer: (rgb float image or None,
     coverage mask, height image). The height image holds each covered pixel's Z (from the
     nozzle's plane), NaN elsewhere. When colors is None, no color is drawn (the rgb entry
-    is None) and the normals are not used."""
+    is None) and the normals are not used. dz shifts the points along Z before projecting
+    and in the height image (for points cached at absolute heights)."""
     w, h = cam.width, cam.height
-    u, v, depth = cam.project(pts)
+    u, v, depth = cam.project(pts, dz)
     x0 = np.floor(u - 0.5).astype(np.int64)
     y0 = np.floor(v - 0.5).astype(np.int64)
     rgb_pts = None
@@ -106,7 +107,7 @@ def render(cam, pts, normals, colors=None):
         rgb_pts = colors * np.clip(shade, 0, 1.1)[:, None]
     zbuf = np.full(w * h, np.inf)
     cols, idxs, depths, zs = [], [], [], []
-    zcol = pts[:, 2]
+    zcol = pts[:, 2] + dz
     for du in (0, 1):
         for dv in (0, 1):
             x = x0 + du
