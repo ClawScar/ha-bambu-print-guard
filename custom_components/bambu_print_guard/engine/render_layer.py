@@ -14,6 +14,7 @@ import argparse
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy import ndimage as ndi
 
 from . import toolpath
 from .camera import Camera
@@ -87,38 +88,49 @@ def surface_points(tp, layer, step=STEP, first=0):
     return pts, normals, feats
 
 
-def render(cam, pts, normals, colors):
-    """Draw points as small splats with a depth buffer: (rgb float image, coverage mask,
-    height image). The height image holds each covered pixel's Z (from the nozzle's
-    plane), NaN elsewhere."""
+def render(cam, pts, normals, colors=None):
+    """Draw points as small splats with a depth buffer: (rgb float image or None,
+    coverage mask, height image). The height image holds each covered pixel's Z (from the
+    nozzle's plane), NaN elsewhere. When colors is None, no color is drawn (the rgb entry
+    is None) and the normals are not used."""
     w, h = cam.width, cam.height
     u, v, depth = cam.project(pts)
-    # The P1S's chamber lights: the main strip along the left wall, and strips under the
-    # ceiling's edges shining down.
-    shade = (0.3 + 0.5 * np.clip(normals @ LEFT_WALL_LIGHT, 0, 1)
-             + 0.3 * np.clip(normals[:, 2], 0, 1))
-    rgb_pts = colors * np.clip(shade, 0, 1.1)[:, None]
+    x0 = np.floor(u - 0.5).astype(np.int64)
+    y0 = np.floor(v - 0.5).astype(np.int64)
+    rgb_pts = None
+    if colors is not None:
+        # The P1S's chamber lights: the main strip along the left wall, and strips under
+        # the ceiling's edges shining down.
+        shade = (0.3 + 0.5 * np.clip(normals @ LEFT_WALL_LIGHT, 0, 1)
+                 + 0.3 * np.clip(normals[:, 2], 0, 1))
+        rgb_pts = colors * np.clip(shade, 0, 1.1)[:, None]
     zbuf = np.full(w * h, np.inf)
     cols, idxs, depths, zs = [], [], [], []
+    zcol = pts[:, 2]
     for du in (0, 1):
         for dv in (0, 1):
-            x = np.floor(u - 0.5).astype(np.int64) + du
-            y = np.floor(v - 0.5).astype(np.int64) + dv
+            x = x0 + du
+            y = y0 + dv
             ok = (depth > 1) & (x >= 0) & (x < w) & (y >= 0) & (y < h)
             i = y[ok] * w + x[ok]
-            np.minimum.at(zbuf, i, depth[ok])
+            d = depth[ok]
+            np.minimum.at(zbuf, i, d)
             idxs.append(i)
-            depths.append(depth[ok])
-            cols.append(rgb_pts[ok])
-            zs.append(pts[ok, 2])
-    img = np.zeros((w * h, 3))
+            depths.append(d)
+            zs.append(zcol[ok])
+            if rgb_pts is not None:
+                cols.append(rgb_pts[ok])
+    img = np.zeros((w * h, 3)) if rgb_pts is not None else None
     height = np.full(w * h, np.nan)
-    for i, d, c, z in zip(idxs, depths, cols, zs):
+    for k in range(len(idxs)):
+        i, d, z = idxs[k], depths[k], zs[k]
         win = d <= zbuf[i] + 1e-6
-        img[i[win]] = c[win]
         height[i[win]] = z[win]
+        if img is not None:
+            img[i[win]] = cols[k][win]
     covered = np.isfinite(zbuf)
-    return img.reshape(h, w, 3), covered.reshape(h, w), height.reshape(h, w)
+    rgb = img.reshape(h, w, 3) if img is not None else None
+    return rgb, covered.reshape(h, w), height.reshape(h, w)
 
 
 def plate_outline(cam, z_nozzle, area=(0.0, 0.0, 256.0, 256.0), step=2.0):
@@ -143,6 +155,17 @@ def outline_of(mask):
     inner[:, 1:] &= mask[:, :-1]
     inner[:, :-1] &= mask[:, 1:]
     return mask & ~inner
+
+
+def fill_holes(mask):
+    """The mask with every hole filled; same result as binary_fill_holes, but faster."""
+    lab, n = ndi.label(~mask)
+    if n == 0:
+        return mask.copy()
+    border = np.unique(np.concatenate((lab[0], lab[-1], lab[:, 0], lab[:, -1])))
+    keep = np.ones(n + 1, bool)
+    keep[border] = False
+    return mask | keep[lab]
 
 
 def compose(still, rgb, covered, cam, z_nozzle, title):
