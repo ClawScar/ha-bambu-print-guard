@@ -133,6 +133,7 @@ class OnlinePlate:
 
     CELL = 4.0  # mm per world cell of the plate
     LEARN = 0.02  # share of the plate that must have been seen before its limit counts
+    HEIGHT_STEP = 0.5  # mm: bed heights closer than this share one plate mapping
 
     def __init__(self, cam):
         self.cam = cam
@@ -143,15 +144,24 @@ class OnlinePlate:
         self._reference = None
         self._light = None
         self._plate_cache: dict = {}
+        self._half_src = None
+        self._half_val = None
+
+    def _half(self, a):
+        """The half-size gray still, computed once per array (limit and observe share it)."""
+        if self._half_src is not a:
+            self._half_src = a
+            self._half_val = half(a)
+        return self._half_val
 
     def _setup(self, a):
         """Half-size rays, the pixels over the plate, and the wall pixels for exposure."""
         if self._light is not None:
             return
-        sh = half(a)
+        sh = self._half(a)
         h, w = sh.shape
         vv, uu = np.mgrid[0:h, 0:w]
-        self._rays = self.cam.rays(2 * uu + 1.0, 2 * vv + 1.0)
+        self._rays = self.cam.rays(2 * uu + 1.0, 2 * vv + 1.0).astype(np.float32)
         # Pixels above the bed's reach that the bed never hides: the chamber's walls.
         upper = ~toolhead.bed_zone(self.cam)
         if upper.shape != (self.cam.height // 2, self.cam.width // 2):
@@ -166,15 +176,18 @@ class OnlinePlate:
     def _on_plate(self, h):
         """World cell indices (iy, ix) for each half-size pixel whose ray meets the plate
         when the bed is h mm below the nozzle, and the in-frame mask."""
-        key = round(float(h), 2)
+        step = self.HEIGHT_STEP
+        h = round(round(float(h) / step) * step, 2)
+        key = h
         if key in self._plate_cache:
             return self._plate_cache[key]
         far = (-h - self.cam.z) / np.minimum(self._rays[..., 2], -1e-6)
-        xy = np.array([self.cam.x, self.cam.y]) + far[..., None] * self._rays[..., :2]
-        on = ((self._rays[..., 2] < -1e-4) & (xy > -RIM).all(-1)
-              & (xy < PLATE + RIM).all(-1))
-        ix = np.clip(((xy[..., 0] + RIM) / self.CELL).astype(int), 0, self.size - 1)
-        iy = np.clip(((xy[..., 1] + RIM) / self.CELL).astype(int), 0, self.size - 1)
+        x = self.cam.x + far * self._rays[..., 0]
+        y = self.cam.y + far * self._rays[..., 1]
+        on = ((self._rays[..., 2] < -1e-4) & (x > -RIM) & (x < PLATE + RIM)
+              & (y > -RIM) & (y < PLATE + RIM))
+        ix = np.clip(((x + RIM) / self.CELL).astype(int), 0, self.size - 1)
+        iy = np.clip(((y + RIM) / self.CELL).astype(int), 0, self.size - 1)
         if len(self._plate_cache) > 32:
             self._plate_cache.clear()
         self._plate_cache[key] = on, iy, ix
@@ -183,7 +196,7 @@ class OnlinePlate:
     def _exposure(self, a, hidden):
         """This still's brightness relative to the first one, told by the walls."""
         self._setup(a)
-        g = half(a)
+        g = self._half(a)
         free = ~hidden[::2, ::2]
         walls = self._light & free
         if walls.sum() < 50:
@@ -229,7 +242,7 @@ class OnlinePlate:
                 ok &= ~small | big
         if not ok.any():
             return
-        g = half(a) / exposure
+        g = self._half(a) / exposure
         ys, xs = np.nonzero(ok)
         values = g[ys, xs].astype(np.float32)
         # Keep a sudden bright strand or blob from being learned as plate: learn only
