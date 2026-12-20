@@ -115,11 +115,18 @@ class EmptyPlate:
         """The most that each pixel of a picture (h, w, 3) can show of the empty scene, or
         None if the toolhead hides nearly all of the walls. hidden: the pixels that the
         toolhead may cover. learn is accepted for OnlinePlate's interface and ignored."""
-        free = ~hidden[::2, ::2][self.walls]
+        cap = self.limit_small(half(a), h, hidden[::2, ::2])
+        if cap is None:
+            return None
+        return np.repeat(np.repeat(cap, 2, 0), 2, 1)
+
+    def limit_small(self, g, h, hidden, learn=None):
+        """limit for a half-size gray still g and a half-size hidden mask."""
+        free = ~hidden[self.walls]
         if free.sum() < WALLS:
             return None
-        exposure = np.median(half(a)[self.walls][free] / self.usual[free])
-        return np.repeat(np.repeat(self.brightest(h) * exposure, 2, 0), 2, 1)
+        exposure = np.median(g[self.walls][free] / self.usual[free])
+        return self.brightest(h) * exposure
 
 
 class OnlinePlate:
@@ -156,9 +163,11 @@ class OnlinePlate:
 
     def _setup(self, a):
         """Half-size rays, the pixels over the plate, and the wall pixels for exposure."""
+        self._setup_from(self._half(a))
+
+    def _setup_from(self, sh):
         if self._light is not None:
             return
-        sh = self._half(a)
         h, w = sh.shape
         vv, uu = np.mgrid[0:h, 0:w]
         self._rays = self.cam.rays(2 * uu + 1.0, 2 * vv + 1.0).astype(np.float32)
@@ -169,8 +178,9 @@ class OnlinePlate:
                 Image.fromarray(upper).resize((self.cam.width // 2, self.cam.height // 2),
                                               Image.NEAREST)
             )
-        usual = sh
-        walls = upper & (usual > DARK) & (usual < BRIGHT)
+        if upper.shape != (h, w):
+            upper = upper[:h, :w]
+        walls = upper & (sh > DARK) & (sh < BRIGHT)
         self._light = walls
 
     def _on_plate(self, h):
@@ -193,12 +203,9 @@ class OnlinePlate:
         self._plate_cache[key] = on, iy, ix
         return on, iy, ix
 
-    def _exposure(self, a, hidden):
-        """This still's brightness relative to the first one, told by the walls."""
-        self._setup(a)
-        g = self._half(a)
-        free = ~hidden[::2, ::2]
-        walls = self._light & free
+    def _exposure_small(self, g, hidden):
+        """Brightness relative to the first still, from a half-size still and mask."""
+        walls = self._light & ~hidden
         if walls.sum() < 50:
             return None
         value = float(np.median(g[walls]))
@@ -208,10 +215,14 @@ class OnlinePlate:
             self._reference = value
         return float(np.clip(value / self._reference, 0.2, 5.0))
 
-    def limit(self, a, h, hidden, learn=None):
-        """Brightness cap at height h from what was seen before, or None until enough of
-        the plate has been seen."""
-        exposure = self._exposure(a, hidden)
+    def _exposure(self, a, hidden):
+        """This still's brightness relative to the first one, told by the walls."""
+        self._setup(a)
+        return self._exposure_small(self._half(a), hidden[::2, ::2])
+
+    def _cap_small(self, g, h, hidden):
+        self._setup_from(g)
+        exposure = self._exposure_small(g, hidden)
         if exposure is None:
             return None
         on, iy, ix = self._on_plate(h)
@@ -223,26 +234,33 @@ class OnlinePlate:
         raw = np.where(good, self.bright[iy, ix] * exposure, np.inf)
         # A little slack for the camera model and the plate's place.
         filled = ndi.maximum_filter(np.where(good, raw, 0.0), 2 * AROUND + 1)
-        cap = np.where(good, filled, np.inf)
+        return np.where(good, filled, np.inf)
+
+    def limit_small(self, g, h, hidden, learn=None):
+        """Brightness cap at height h at half size, or None until enough was seen."""
+        return self._cap_small(g, h, hidden)
+
+    def limit(self, a, h, hidden, learn=None):
+        """Brightness cap at height h from what was seen before, or None until enough of
+        the plate has been seen."""
+        cap = self._cap_small(self._half(a), h, hidden[::2, ::2])
+        if cap is None:
+            return None
         return np.repeat(np.repeat(cap, 2, 0), 2, 1)
 
-    def observe(self, a, h, hidden, clear, odd=None):
-        """Learn from this still's clear plate pixels. odd: pixels that already look out
-        of place; small odd patches (a strand) are not learned, large bright areas (the
-        plate leaving a shadow) are."""
-        exposure = self._exposure(a, hidden)
+    def _observe_small(self, g, h, hidden, clear, odd=None, block=7):
+        self._setup_from(g)
+        exposure = self._exposure_small(g, hidden)
         if exposure is None:
             return
         on, iy, ix = self._on_plate(h)
-        ok = on & clear[::2, ::2] & ~hidden[::2, ::2]
-        if odd is not None:
-            small = odd[::2, ::2]
-            if small.any():
-                big = ndi.binary_opening(small, structure=np.ones((7, 7), bool))
-                ok &= ~small | big
+        ok = on & clear & ~hidden
+        if odd is not None and odd.any():
+            big = ndi.binary_opening(odd, structure=np.ones((block, block), bool))
+            ok &= ~odd | big
         if not ok.any():
             return
-        g = self._half(a) / exposure
+        g = g / exposure
         ys, xs = np.nonzero(ok)
         values = g[ys, xs].astype(np.float32)
         # Keep a sudden bright strand or blob from being learned as plate: learn only
@@ -257,13 +275,26 @@ class OnlinePlate:
         np.maximum.at(self.bright, cells, values)
         self.seen[cells] = True
 
+    def observe(self, a, h, hidden, clear, odd=None):
+        """Learn from this still's clear plate pixels. odd: pixels that already look out
+        of place; small odd patches (a strand) are not learned, large bright areas (the
+        plate leaving a shadow) are."""
+        self._observe_small(
+            self._half(a), h, hidden[::2, ::2], clear[::2, ::2],
+            None if odd is None else odd[::2, ::2],
+        )
+
+    def observe_small(self, g, h, hidden, clear, odd=None):
+        """observe for a half-size gray still and half-size masks."""
+        self._observe_small(g, h, hidden, clear, odd, block=4)
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("heights", help="the folder of stills of the empty plate")
     ap.add_argument("--type", required=True,
                     help="the plate's type, as the slicer's G-code has it (curr_bed_type)")
-    ap.add_argument("--camera", default=str(Path.home() / ".config/3d-print-monitor/camera.json"))
+    ap.add_argument("--camera", default=str(Path.home() / ".config" / "3d-print-monitor/camera.json"))
     ap.add_argument("--toolhead", default=str(toolhead.LIBRARY),
                     help="the toolhead library (toolhead.py build)")
     ap.add_argument("--folder", default=str(FOLDER), help="where the libraries are kept")

@@ -148,6 +148,7 @@ class Reports(Service):
         self.up.clear()
         with self.lock:
             self.state = {}
+        self.printer.wake.set()
 
     def talk(self, sock: ssl.SSLSocket) -> None:
         def publish(message: dict[str, Any]) -> None:
@@ -214,6 +215,7 @@ class Reports(Service):
                     self.projects.append(info)
                     del self.projects[:-PROJECTS_KEPT]
                     self.lock.notify_all()
+                self.printer.wake.set()
             return
         with self.lock:
             if p.get("command") == "push_status":
@@ -226,6 +228,7 @@ class Reports(Service):
                 if "gcode_state" in self.state:
                     self.up.set()
             self.lock.notify_all()
+        self.printer.wake.set()
 
     def project_for(self, task: str) -> dict[str, Any] | None:
         """The newest project echo for this job, if one was heard; a copy, with the URL."""
@@ -348,6 +351,7 @@ class Printer:
         self.ports = dict(PORTS if ports is None else ports)
         self._code = str(code).strip()
         self.lock = threading.Lock()
+        self.wake = threading.Event()  # set when the printer sends news
         self._closed = False
         self.reports: Reports | None = None
         self.camera: Stills | None = None
@@ -438,6 +442,7 @@ class Printer:
         with self.lock:
             self._closed = True
             camera = self.camera
+        self.wake.set()
         services = [s for s in (self.reports, camera) if s is not None]
         for service in services:
             service.close()
