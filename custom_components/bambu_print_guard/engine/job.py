@@ -28,6 +28,9 @@ class Job:
         """text: the job's G-code (toolpath.read_text)."""
         self.tp, self.path, self.cam = toolpath.parse(text), moves.Moves(text), cam
         self.names = dict(self.tp.objects)  # label ID: name
+        self._label_of: dict[str, int] = {}
+        for label, name in self.names.items():
+            self._label_of.setdefault(name, label)
         part = self.tp.layer > 0  # not the start G-code's purge line
         self.names[-1] = LOOSE if self.names else WHOLE
         shell = self.tp.feature_mask(*SHELL)
@@ -62,7 +65,7 @@ class Job:
         nearer parts. bare: without the parts' supports."""
         key = layer, scale, bare
         if key not in self._scenes:
-            while len(self._scenes) > 5:
+            while len(self._scenes) > 3:
                 del self._scenes[next(iter(self._scenes))]
             self._scenes[key] = self._draw(layer, scale, self.bare if bare else self.shell)
         return self._scenes[key]
@@ -71,13 +74,15 @@ class Job:
         cam = enlarge(self.cam, scale)
         out, front = {}, np.zeros((cam.height, cam.width), bool)
         for name in sorted(self.parts, key=self.distance):
-            label = next(i for i, n in self.names.items() if n == name)
+            label = self._label_of[name]
             one = shell.select(shell.obj == label)
             if not (one.layer <= layer).any():
                 continue
             pts, normals, _ = render_layer.surface_points(one, layer, STEP / scale, first=1)
-            _, cov, z = render_layer.render(cam, pts, normals, np.full(3, 200.0))
-            cov = ndi.binary_fill_holes(ndi.binary_closing(np.pad(cov, 4), iterations=2 * scale))
+            _, cov, z = render_layer.render(cam, pts, normals)
+            cov = render_layer.fill_holes(
+                ndi.binary_closing(np.pad(cov, 4), iterations=2 * scale)
+            )
             cov = cov[4:-4, 4:-4]
             near = ndi.distance_transform_edt(np.isnan(z), return_distances=False,
                                               return_indices=True)
