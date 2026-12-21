@@ -102,6 +102,9 @@ class FakeHass:
         self.config = SimpleNamespace(path=lambda *parts: str(ROOT.joinpath(*parts)))
         self.loop = asyncio.get_running_loop()
 
+    async def async_add_executor_job(self, func, *args):
+        return await asyncio.get_running_loop().run_in_executor(None, func, *args)
+
 
 def frames_for(job, gone, count=2):
     """A few JPEGs of the print at layer 99, one with the post missing if gone=(post)."""
@@ -218,6 +221,9 @@ def test_part_failure_alerts_without_pausing(tmp_path, socket_enabled):
             assert "post" in payload["message"] and "Teil steht nicht mehr" in payload["message"]
             assert payload["data"]["image"] == "/bambu_print_guard/latest.jpg"
             assert payload["data"]["clickAction"] == "/bambu_print_guard/latest.html"
+            actions = payload["data"]["actions"]
+            assert actions and actions[0]["title"] == "Pausieren"
+            assert actions[0]["action"].startswith("bambu_print_guard_entry1_pause_")
             image = tmp_path / "alerts" / "latest.jpg"
             assert image.is_file() and image.read_bytes()[:2] == b"\xff\xd8"
             page = (tmp_path / "alerts" / "latest.html").read_text(encoding="utf-8")
@@ -294,6 +300,56 @@ def test_part_failure_pauses_when_pause_option_is_on(tmp_path, socket_enabled):
             assert coord.data["last_alert"]["paused"] is True
         finally:
             await asyncio.get_running_loop().run_in_executor(None, mgr.stop)
+            there.stop()
+
+    asyncio.run(scenario())
+
+
+def test_notification_pause_action_asks_first_and_can_cancel_or_confirm(tmp_path, socket_enabled):
+    async def scenario():
+        hass = FakeHass()
+        crt, key = CERT
+        there = stand_in.StandIn(
+            crt, key,
+            dict(gcode_state="RUNNING", stg_cur=0, layer_num=100, total_layer_num=LAYERS,
+                 subtask_name="Two posts", gcode_file="", print_error=0, hms=[], s_obj=[]),
+            None, {},
+        )
+        mgr, coord = make_manager(hass, there, tmp_path)
+        try:
+            base = "bambu_print_guard_entry1"
+            tag = "bambu_print_guard_entry1"
+            now = time.monotonic()
+            for rid in ("r1", "r2"):
+                mgr._pending_pause[rid] = {
+                    "task": "Two posts", "image": None, "tag": tag,
+                    "expires": now + 60,
+                }
+            await mgr._async_notification_action(f"{base}_pause_r1")
+            prompt = next(c for c in hass.services.calls if c[0] == "notify")[2]
+            assert "Wirklich pausieren" in prompt["title"]
+            actions = prompt["data"]["actions"]
+            assert [a["title"] for a in actions] == ["Ja, pausieren", "Abbrechen"]
+            assert there.heard == []
+            cancel = next(a["action"] for a in actions if a["title"] == "Abbrechen")
+            await mgr._async_notification_action(cancel)
+            assert there.heard == []
+
+            await mgr._async_notification_action(f"{base}_pause_r2")
+            prompt2 = [c for c in hass.services.calls if c[0] == "notify"][-1][2]
+            confirm = next(
+                a["action"] for a in prompt2["data"]["actions"]
+                if a["title"] == "Ja, pausieren"
+            )
+            await mgr._async_notification_action(confirm)
+            assert any(m.get("print", {}).get("command") == "pause"
+                       for m in there.heard)
+            result = [c for c in hass.services.calls if c[0] == "notify"][-1][2]
+            assert "pausiert" in result["message"]
+            kinds = [(c[0], c[1]) for c in hass.services.calls]
+            assert ("persistent_notification", "create") in kinds
+        finally:
+            mgr._printer.close()
             there.stop()
 
     asyncio.run(scenario())
