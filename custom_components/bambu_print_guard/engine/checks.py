@@ -21,7 +21,10 @@ from . import toolhead
 FIRST = 10  # the first layer judged: before it, there is too little to see
 HOLD = 5  # stills in a row with something out of place before it counts
 NEW = 25  # px from anything already reported for something to count as new
-ALIGN_LOOKS = (12, 30, 60)  # valid looks at which the camera alignment is measured
+# Looks with scoreable outlines at which the camera alignment is measured: the first
+# three, so a different camera mount can be corrected before a part could fail, then
+# the same three later looks as before.
+ALIGN_LOOKS = (1, 2, 3, 12, 30, 60)
 
 
 @dataclass
@@ -59,6 +62,7 @@ class Checks:
         self.alignment = None  # latest camera alignment summary of this print
         self._alignments: list = []
         self.valid_looks = 0
+        self.scored_looks = 0
 
     def toolhead(self, image, layer, skip=(), elapsed=None):
         """Pixels that the toolhead may cover in a still, or None while it is away from
@@ -101,7 +105,9 @@ class Checks:
         hidden = self.toolhead(image, layer, skip, elapsed)
         if hidden is None:  # the toolhead is away, and the bed may be lowered
             return None
-        scores = part_check.score(self.job, done, image, hidden)
+        scores = part_check.score(
+            self.job, done, image, hidden, calibration.usable_offset(self._alignments)
+        )
         failed = self.parts.add(scores, skipped)
         gone = frozenset(self.parts.failed) | skipped
         marks = self.finder.add(image, done, hidden, gone)
@@ -116,7 +122,11 @@ class Checks:
         elif marks.any() and not new.any():
             self.known |= ndi.binary_dilation(marks, iterations=NEW)
         self.valid_looks += 1
-        if len(self._alignments) < len(ALIGN_LOOKS) and self.valid_looks in ALIGN_LOOKS:
+        any_score = any(value is not None for value in scores.values())
+        if any_score:
+            self.scored_looks += 1
+        if (any_score and len(self._alignments) < len(ALIGN_LOOKS)
+                and self.scored_looks in ALIGN_LOOKS):
             try:
                 found = calibration.measure_alignment(self.job, done, image, hidden)
             except Exception:
