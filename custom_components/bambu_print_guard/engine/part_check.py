@@ -16,10 +16,11 @@ WINDOW, GOOD, FAIL = 8, 0.8, 0.5
 LEAST = 12  # outline pixels in the open, at least, for a score
 
 
-def score(job, layer, image, hidden):
+def score(job, layer, image, hidden, shift=(0.0, 0.0)):
     """{part: the share of its outline in the open that the still shows, or None when too
     little of it is in the open}. layer: the last finished layer; hidden: the pixels that
-    the toolhead may cover."""
+    the toolhead may cover; shift: pixels to move the expected outline by, the camera
+    offset measured during this print."""
     gx, gy = compare.gradient(np.asarray(image))
     limit = compare.CONTRAST * np.median(np.hypot(gx, gy))
     out = {}
@@ -30,7 +31,8 @@ def score(job, layer, image, hidden):
         if k.sum() < LEAST:
             out[name] = None
             continue
-        seen = compare.support(gx, gy, xs[k], ys[k], nx[k], ny[k]) > limit
+        seen = compare.support(gx, gy, xs[k] + shift[0], ys[k] + shift[1],
+                               nx[k], ny[k]) > limit
         out[name] = float(seen.mean())
     return out
 
