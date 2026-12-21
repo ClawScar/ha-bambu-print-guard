@@ -99,6 +99,21 @@ class LocalTest(unittest.TestCase):
         self.assertIsNotNone(info["cloud"]["expires_at"])
         self.assertNotIn("https://", repr(self.printer.state()))
 
+    def test_pause_sends_command_and_is_confirmed(self):
+        self.printer.state()
+        ok, reason = self.printer.pause()
+        self.assertTrue(ok, reason)
+        pause = [m for m in self.there.heard if m.get("print", {}).get("command") == "pause"]
+        self.assertEqual(len(pause), 1)
+        self.assertEqual(pause[0]["print"]["param"], "")
+
+    def test_pause_refusal_is_reported(self):
+        self.printer.state()
+        self.there.refuse = True
+        ok, reason = self.printer.pause()
+        self.assertFalse(ok)
+        self.assertIn("verify", reason)
+
     def test_probe(self):
         result = local.probe(
             "127.0.0.1", stand_in.SERIAL, stand_in.CODE, self.ca, timeout=3,

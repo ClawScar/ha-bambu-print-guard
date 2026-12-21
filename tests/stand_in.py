@@ -156,7 +156,14 @@ class StandIn:
                 s.sendall(b"\xd0\x00")
             elif kind == 3:
                 n = struct.unpack(">H", body[:2])[0]
-                self.command(json.loads(body[2 + n:]))
+                qos = (head[0] >> 1) & 3
+                start = 2 + n
+                if qos:
+                    packet_id = body[start:start + 2]
+                    start += 2
+                    if qos == 1 and packet_id:
+                        s.sendall(b"\x40\x02" + packet_id)
+                self.command(json.loads(body[start:]))
 
     def command(self, message):
         if "pushing" in message:

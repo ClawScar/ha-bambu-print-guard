@@ -19,7 +19,7 @@ gezeichnet, wie das Teil aussehen müsste, und mit dem Kamerabild verglichen:
 - **Steht jedes Teil noch?** Anteil der erwarteten Umrisse, der im Bild zu sehen ist.
 - **Liegt Filament an einer falschen Stelle?** Abweichung vom gelernten leeren Druckbett.
 
-Die Integration **pausiert oder stoppt den Druck nicht**. Sie alarmiert nur.
+Die Integration **stoppt den Druck nie**. Standardmäßig alarmiert sie nur. In den Optionen lässt sich je Fehlerart eine **automatische Pause** einschalten.
 
 Der Wächter holt höchstens **alle 10 Sekunden** ein Kamerabild und rechnet daran. Das
 senkt die CPU-Last und hält den Raspberry Pi kühl. Die Prüfung braucht mehrere Bilder
@@ -96,6 +96,18 @@ Unter **Konfigurieren** lassen sich außerdem der Benachrichtigungsdienst und op
 eine **Kamera-Entität** ändern. Bleibt das Kamera-Feld leer, wird die
 `ha-bambulab`-Kamera-Entität des Druckers automatisch erkannt und verwendet.
 
+Unter **Konfigurieren → Pausieren bei Fehlern** gibt es vier Checkboxen:
+
+- **Pause, wenn ein Teil umfällt**
+- **Pause, wenn Filament an falscher Stelle liegt**
+- **Pause, wenn der Drucker einen Fehler meldet**
+- **Pause, wenn die Prüfung gestört ist**
+
+Ist eine Checkbox an, sendet die Integration bei diesem Alarm einmal je Druck einen
+Pause-Befehl an den Drucker. Die Änderung gilt sofort, auch während eines laufenden
+Drucks. Standardmäßig sind alle Checkboxen aus. Einen Stopp-Befehl sendet die
+Integration nie.
+
 ## Kalibrierung
 
 Für den P1S ist **keine Kalibrierung und kein zusätzlicher Druck nötig**. Die Integration
@@ -160,7 +172,7 @@ Bei jedem Alarm passiert Folgendes:
    `http://<home-assistant>:8123/bambu_print_guard/latest.jpg` abrufbar; wer das nicht
    möchte, kann den Dienst leer lassen.
 3. **Ereignis** `bambu_print_guard_alert` mit `type`, `title`, `message`, `task`,
-   `layer`, `layers`, `parts`, `source`, `image`, `time`, `entry_id`.
+   `layer`, `layers`, `parts`, `source`, `image`, `time`, `entry_id`, `paused`.
 
 Ausgelöste Alarmarten: `part_failed` (sofort, je Teil einmal), `filament_out_of_place`
 (höchstens alle 10 Minuten), `printer_error` (je Fehlercode einmal),
@@ -236,8 +248,11 @@ action:
 
 ### Alarme
 
-- **Kein Pause/Stop:** Die Integration sendet keine Steuerbefehle an den Drucker.
-  Nach einem Alarm im Bambu Handy pausieren oder abbrechen.
+- **Pause nur auf Wunsch:** Nur wenn die passende Checkbox an ist, sendet die
+  Integration einen Pause-Befehl. Einen Stopp-Befehl gibt es nicht. Ab Firmware mit
+  Bambu-Autorisierung (Januar 2025) nimmt der Drucker Steuerbefehle von fremder
+  Software nur im LAN-Only-Modus mit Entwicklermodus an. Sonst steht im Alarm, dass
+  die Pause nicht geklappt hat. Auf einem echten P1S ist die Pause nicht geprüft.
 - Die Zustellung über die Companion-App hängt vom eingetragenen Notify-Dienst ab.
   Das Alarmbild muss vom Handy erreichbar sein. Die interne Benachrichtigung und
   das Ereignis `bambu_print_guard_alert` funktionieren auch ohne Companion-App.
@@ -279,8 +294,8 @@ einen simulierten Drucker (MQTT, Projekt-Echo, FTPS, Kamera) und den übernommen
 Prüfkern aus `3d-print-monitor`. Zusätzlich gibt es Tests mit echtem Home-Assistant-
 Kern (`test_ha_setup.py`, `test_manager_ha.py`): Einrichtung, Entitäten, Konfigurations-
 und Optionsdialog, Kamerabild über eine vorhandene Kamera-Entität ohne eigene
-Kameraverbindung, automatische Erkennung der `ha-bambulab`-Kamera, Alarm ohne Pause,
-Cloud-Link-Rückfallebene, Kalibrierungsexport/-import und die Aufnahme von
+Kameraverbindung, automatische Erkennung der `ha-bambulab`-Kamera, Alarm ohne Pause
+und Pause auf Wunsch, Cloud-Link-Rückfallebene, Kalibrierungsexport/-import und die Aufnahme von
 Kalibrierbildern. `test_calibration.py` prüft die eingebaute Druckkopf-Maske aus dem
 G-Code, den selbstlernenden Druckbett-Abgleich (ohne Leerplatten-Datei), die
 Kamera-Abgleichsmessung und ZIP-Export/Import. Sie brauchen `pytest-homeassistant-custom-component` und
