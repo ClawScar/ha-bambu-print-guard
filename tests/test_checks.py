@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -248,6 +249,29 @@ class ChecksTest(unittest.TestCase):
                 if strand:
                     self.assertGreater(found[0].marks[501:503, 605:735].mean(), 0.9)
                     self.assertFalse((found[0].marks[295:345, 500:540]).any())
+
+    def shifted_still(self, layer, dx=0, dy=0):
+        a = np.full((*self.shape, 3), (70, 62, 50), float)
+        a[np.roll(self.job.body(layer), (dy, dx), axis=(0, 1))] = (215, 220, 230)
+        a += self.rng.normal(0, 4, self.shape)[..., None]
+        return Image.fromarray(a.clip(0, 255).astype(np.uint8))
+
+    def test_a_camera_offset_is_learned_and_not_a_fallen_part(self):
+        # Another camera mount shifts the whole picture by a few pixels. The checks
+        # measure that offset and move the expected outlines by it, so the print scores
+        # high and no part is reported as fallen.
+        c, found, last = self.checks(), [], None
+        for i in range(20):
+            layer = 100 + i // 2
+            last = c.add(self.shifted_still(layer, 6, 0), i, layer, "running", "printing")
+            found += list(last.failed)
+        self.assertEqual(found, [])
+        self.assertAlmostEqual(c.alignment["offset_x"], 6.0, delta=1.0)
+        self.assertGreater(min(last.scores.values()), 0.9)
+        # Without the correction, the same scene stays borderline.
+        with mock.patch.object(checks_mod.calibration, "measure_alignment", return_value=None):
+            look = self.checks().add(self.shifted_still(100, 6, 0), 0, 100, "running", "printing")
+        self.assertLess(max(look.scores.values()), 0.8)
 
     def test_small_patches_are_dropped(self):
         held = np.zeros((50, 80), bool)
