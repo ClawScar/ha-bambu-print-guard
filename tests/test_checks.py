@@ -268,10 +268,60 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertAlmostEqual(c.alignment["offset_x"], 6.0, delta=1.0)
         self.assertGreater(min(last.scores.values()), 0.9)
-        # Without the correction, the same scene stays borderline.
+        # Without a measurement, the same scene is unclear, not a fallen part.
         with mock.patch.object(checks_mod.calibration, "measure_alignment", return_value=None):
             look = self.checks().add(self.shifted_still(100, 6, 0), 0, 100, "running", "printing")
-        self.assertLess(max(look.scores.values()), 0.8)
+        self.assertTrue(look.unclear)
+        self.assertEqual(look.scores, {})
+        self.assertEqual(look.failed, set())
+
+    def test_shifted_outlines_without_clean_alignment_are_unclear_not_fallen(self):
+        # The outlines sit 6 px off and the alignment cannot be measured. Scores would
+        # be low, but the guard treats this as an unclear camera alignment and never
+        # reports a fallen part.
+        with mock.patch.object(checks_mod.calibration, "measure_alignment", return_value=None):
+            c, found, unclear = self.checks(), [], []
+            for i in range(30):
+                layer = 100 + i // 2
+                look = c.add(self.shifted_still(layer, 6, 0), i, layer, "running", "printing")
+                found += list(look.failed)
+                unclear.append(look.unclear)
+        self.assertEqual(found, [])
+        self.assertTrue(all(unclear))
+        self.assertIsNone(c.alignment)
+
+    def test_a_fallen_part_is_unclear_while_alignment_cannot_be_measured(self):
+        # Even a truly missing part is not reported as fallen while the alignment is
+        # not clean; the state stays unclear.
+        with mock.patch.object(checks_mod.calibration, "measure_alignment", return_value=None):
+            c, found, unclear = self.checks(), [], []
+            for i in range(30):
+                gone = ["post"] if i >= 12 else []
+                look = c.add(self.still(99 + i // 10, gone), i, 100 + i // 10,
+                             "running", "printing")
+                found += list(look.failed)
+                unclear.append(look.unclear)
+        self.assertEqual(found, [])
+        self.assertTrue(all(unclear))
+
+    def test_an_unresolved_offset_is_unclear_until_the_correction_applies(self):
+        # One measurement of a 6 px offset is not enough for the automatic correction.
+        # Looks before the correction apply count as unclear; from the second matching
+        # measurement on the outlines are shifted by the offset and scored normally.
+        found_offset = {"time": "2026-01-01T00:00:00", "offset_x": 6.0, "offset_y": 0.0,
+                        "shift": 6.0, "residual": 0.5, "score": 1.0, "edges": 20,
+                        "ok": False}
+        with mock.patch.object(checks_mod.calibration, "measure_alignment",
+                               return_value=found_offset):
+            c, looks = self.checks(), []
+            for i in range(12):
+                layer = 100 + i // 2
+                looks.append(c.add(self.shifted_still(layer, 6, 0), i, layer,
+                                   "running", "printing"))
+        self.assertEqual([x.unclear for x in looks[:2]], [True, True])
+        self.assertFalse(any(x.unclear for x in looks[2:]))
+        self.assertEqual([n for x in looks for n in x.failed], [])
+        self.assertGreater(min(looks[-1].scores.values()), 0.9)
 
     def test_small_patches_are_dropped(self):
         held = np.zeros((50, 80), bool)

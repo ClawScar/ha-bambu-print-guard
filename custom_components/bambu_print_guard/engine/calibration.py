@@ -81,8 +81,15 @@ def measure_alignment(job, layer, image, hidden, reach=ALIGN_REACH):
         "residual": round(residual, 2),
         "score": round(score, 3),
         "edges": int(seen.sum()),
-        "ok": bool(shift <= ALIGN_OK and score >= 0.5),
+        "ok": bool(shift <= ALIGN_OK and score >= 0.5 and residual <= ALIGN_FIT),
     }
+
+
+def _plain_shifts(items):
+    """Measurements that fit a plain image shift well."""
+    return [x for x in items if x and x.get("score", 0) >= 0.5
+            and x.get("shift", ALIGN_USE + 1) <= ALIGN_USE
+            and x.get("residual", ALIGN_FIT + 1) <= ALIGN_FIT]
 
 
 def usable_offset(items):
@@ -90,9 +97,7 @@ def usable_offset(items):
     alignment measurements: the median of those that fit a plain image shift well. A
     different camera mount shifts the whole picture a little; correcting that keeps a
     healthy print from scoring low. (0, 0) until at least two measurements agree."""
-    good = [x for x in items if x and x.get("score", 0) >= 0.5
-            and x.get("shift", ALIGN_USE + 1) <= ALIGN_USE
-            and x.get("residual", ALIGN_FIT + 1) <= ALIGN_FIT]
+    good = _plain_shifts(items)
     if len(good) < 2:
         return 0.0, 0.0
     dx = float(np.median([x["offset_x"] for x in good]))
@@ -100,6 +105,34 @@ def usable_offset(items):
     if max(max(abs(x["offset_x"] - dx), abs(x["offset_y"] - dy)) for x in good) > 2.5:
         return 0.0, 0.0
     return dx, dy
+
+
+def checked_offset(items):
+    """The (dx, dy) in pixels to score the parts with, or None while the camera
+    alignment is not clean.
+
+    Clean means at least one measurement fits a plain image shift well and the expected
+    outlines sit close to the camera image after the automatic correction. While the
+    alignment is not clean, the part check must not judge: shifted outlines would look
+    like a fallen part. None is the unclear state.
+    """
+    good = _plain_shifts(items)
+    if not good:
+        return None
+    dx, dy = usable_offset(items)
+    if dx or dy:  # the automatic correction is in use
+        last = good[-1]
+        if np.hypot(last["offset_x"] - dx, last["offset_y"] - dy) <= ALIGN_OK:
+            return dx, dy
+        return None
+    # No correction in use: the raw outlines themselves must sit close and agree.
+    if max(x["shift"] for x in good) > ALIGN_OK:
+        return None
+    mx = float(np.median([x["offset_x"] for x in good]))
+    my = float(np.median([x["offset_y"] for x in good]))
+    if max(max(abs(x["offset_x"] - mx), abs(x["offset_y"] - my)) for x in good) > 2.5:
+        return None
+    return 0.0, 0.0
 
 
 def combine_alignments(items):
@@ -121,7 +154,8 @@ def combine_alignments(items):
         "score": round(score, 3),
         "edges": last.get("edges", 0),
         "count": len(items),
-        "ok": bool(shift <= ALIGN_OK and score >= 0.5),
+        "ok": bool(shift <= ALIGN_OK and score >= 0.5
+                   and last.get("residual", ALIGN_FIT + 1) <= ALIGN_FIT),
     }
 
 

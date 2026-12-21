@@ -88,6 +88,7 @@ class PrintSession:
     paused: bool = False
     pause_done: set[str] = field(default_factory=set)
     marks: bool = False
+    part_unclear: bool = False
     scores: dict[str, float | None] = field(default_factory=dict)
     min_score: float | None = None
     looks: int = 0
@@ -345,7 +346,10 @@ class PrintGuardManager:
                 message = "Drucker meldet: " + ", ".join(session.error_codes)
             else:
                 verdict = "watching"
-                message = ""
+                message = (
+                    "Kamera-Abgleich unklar: Die Teile werden nicht bewertet."
+                    if session.part_unclear else ""
+                )
             problem = verdict in (
                 "part_failed", "filament_out_of_place", "printer_error", "gcode_unavailable", "error"
             )
@@ -361,6 +365,7 @@ class PrintGuardManager:
                 "scores": dict(session.scores),
                 "looks": session.looks,
                 "marks": session.marks,
+                "part_unclear": session.part_unclear,
                 "message": message,
                 "last_alert": session.last_alert,
                 "connected": s.get("status") is not None,
@@ -767,6 +772,7 @@ class PrintGuardManager:
             session.marks = bool(look.marks.any())
             session.scores = scores
             session.min_score = min_score
+            session.part_unclear = bool(getattr(look, "unclear", False))
             session.looks += 1
             if failed_now:
                 session.alerted_failed.update(failed_now)

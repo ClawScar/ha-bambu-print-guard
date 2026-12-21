@@ -70,6 +70,25 @@ class CalibrationTest(unittest.TestCase):
         self.assertAlmostEqual(combined["offset_x"], found["offset_x"], places=2)
         self.assertIsNone(calibration.combine_alignments([None]))
 
+    def test_checked_offset_is_none_until_alignment_is_clean(self):
+        def measurement(x=0.0, y=0.0, residual=0.5, score=1.0):
+            return {"offset_x": x, "offset_y": y, "shift": float(np.hypot(x, y)),
+                    "residual": residual, "score": score}
+
+        self.assertIsNone(calibration.checked_offset([]))
+        self.assertEqual(calibration.checked_offset([measurement()]), (0.0, 0.0))
+        # A poor fit or too little outline seen is not a clean alignment.
+        self.assertIsNone(calibration.checked_offset([measurement(residual=3.0)]))
+        self.assertIsNone(calibration.checked_offset([measurement(score=0.3)]))
+        self.assertIsNone(calibration.checked_offset([measurement(11.0, 0.0)]))
+        # A large offset stays unclear until two matching measurements correct it.
+        self.assertIsNone(calibration.checked_offset([measurement(6.0, 0.0)]))
+        self.assertEqual(calibration.checked_offset([measurement(6.0, 0.0),
+                                                     measurement(6.0, 0.0)]), (6.0, 0.0))
+        # Measurements that do not agree are unclear, even when each is near zero.
+        self.assertIsNone(calibration.checked_offset(
+            [measurement(5.0, 0.0), measurement(5.0, 0.0), measurement(1.0, 0.0)]))
+
     def test_export_apply_and_import_pack(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

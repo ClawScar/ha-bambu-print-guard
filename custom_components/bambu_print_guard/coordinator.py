@@ -27,6 +27,7 @@ def initial_snapshot() -> dict[str, Any]:
         "scores": {},
         "looks": 0,
         "marks": False,
+        "part_unclear": False,
         "message": "",
         "last_alert": None,
         "connected": False,

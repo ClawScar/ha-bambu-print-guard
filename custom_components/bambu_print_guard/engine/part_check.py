@@ -65,5 +65,5 @@ class Standing:
         return new
 
     def restart(self):
-        """Forget the scores, after a pause."""
+        """Forget the scores, after a pause or while the camera alignment is unclear."""
         self.last.clear()

@@ -79,6 +79,7 @@ class PrintGuardVerdictSensor(_BaseSensor):
             "layers": data.get("layers"),
             "failed_parts": data.get("failed_parts", []),
             "part_scores": data.get("scores", {}),
+            "part_unclear": data.get("part_unclear", False),
             "filament_out_of_place": data.get("marks", False),
             "message": data.get("message", ""),
             "gcode_source": data.get("source"),

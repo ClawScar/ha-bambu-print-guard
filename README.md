@@ -130,9 +130,11 @@ Bei jedem Druck vergleicht die Integration die erwarteten Umrisse mit dem Kamera
 misst einen möglichen Versatz in Pixeln (`calibration.alignment`). Der Abgleich ist
 normalerweise „ok“. Ein gemessener Versatz bis 10 Pixel, der gut zu einer reinen
 Bildverschiebung passt, wird ab der zweiten passenden Messung **automatisch** für die
-Teil-Prüfung genutzt. So führen leicht andere Kamerahalterungen nicht zu falschen
-„Teil umgefallen“-Alarmen. Zusätzlich kann der Versatz in den Optionen dauerhaft in
-`camera.json` übernommen werden (`shift_u`/`shift_v`).
+Teil-Prüfung genutzt. Solange der Abgleich nicht sauber passt, gilt die Lage als unklar:
+Die Teil-Prüfung bewertet die Umrisse nicht und löst keinen „Teil umgefallen“-Alarm
+aus. Der Status zeigt dann den Hinweis „Kamera-Abgleich unklar“. Zusätzlich kann der
+Versatz in den Optionen dauerhaft in `camera.json` übernommen werden
+(`shift_u`/`shift_v`).
 
 ### Optionen → Kalibrierung
 
@@ -301,9 +303,13 @@ action:
   sichtbar sein (mindestens 12 Randpunkte mit Kontrast). Sonst bleibt der Wert leer.
   Für die automatische Korrektur müssen zwei Messungen gut zusammenpassen (gleicher
   Versatz, Restfehler höchstens 2 Pixel, Versatz höchstens 10 Pixel).
-- „In Ordnung“ gilt bei einem Versatz bis 5 Pixel und einem Wert ab 0,5. Ob diese
-  Grenzen und das Vorzeichen des Versatzes auf einem echten P1S stimmen, ist nicht
-  geprüft.
+- „In Ordnung“ gilt bei einem Versatz bis 5 Pixel, einem Wert ab 0,5 und einem
+  Restfehler bis 2 Pixel. Ob diese Grenzen und das Vorzeichen des Versatzes auf einem
+  echten P1S stimmen, ist nicht geprüft.
+- Die Teil-Prüfung bewertet nur, wenn der Abgleich sauber passt oder der gemessene
+  Versatz automatisch korrigiert wird. Sonst bleiben die Teilwerte leer, frühere Werte
+  werden verworfen und es gibt keinen „Teil umgefallen“-Alarm. Auch ein wirklich
+  umgefallenes Teil wird in dieser Zeit nicht gemeldet.
 - Der Versatz wird **nicht automatisch** übernommen. Jedes Übernehmen in den
   Optionen addiert den Wert erneut auf `shift_u`/`shift_v` in `camera.json`. Bei
   Bedarf die Datei sichern oder löschen und neu messen.

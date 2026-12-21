@@ -40,6 +40,7 @@ class Look:
     marks: np.ndarray  # pixels that are out of place
     failed: set = field(default_factory=set)  # parts that failed with this still
     strange: bool = False  # something new out of place has held for HOLD stills
+    unclear: bool = False  # outlines visible, but the camera alignment is not clean
 
     @property
     def problem(self):
@@ -105,10 +106,29 @@ class Checks:
         hidden = self.toolhead(image, layer, skip, elapsed)
         if hidden is None:  # the toolhead is away, and the bed may be lowered
             return None
-        scores = part_check.score(
-            self.job, done, image, hidden, calibration.usable_offset(self._alignments)
-        )
-        failed = self.parts.add(scores, skipped)
+        offset = calibration.checked_offset(self._alignments)
+        raw = part_check.score(self.job, done, image, hidden, offset or (0.0, 0.0))
+        scoreable = any(value is not None for value in raw.values())
+        if scoreable:
+            self.scored_looks += 1
+        if (scoreable and len(self._alignments) < len(ALIGN_LOOKS)
+                and self.scored_looks in ALIGN_LOOKS):
+            try:
+                found = calibration.measure_alignment(self.job, done, image, hidden)
+            except Exception:
+                found = None
+            if found:
+                self._alignments.append(found)
+                self.alignment = calibration.combine_alignments(self._alignments)
+        if offset is None:
+            # Not a clean camera alignment: shifted outlines must not read as a fallen
+            # part. Treat the part view as unclear and forget earlier part scores.
+            self.parts.restart()
+            scores, failed = {}, set()
+        else:
+            scores = raw
+            failed = self.parts.add(scores, skipped)
+        unclear = offset is None and scoreable
         gone = frozenset(self.parts.failed) | skipped
         marks = self.finder.add(image, done, hidden, gone)
         # What was reported moves down with the plate, or hangs from the toolhead, so
@@ -122,16 +142,5 @@ class Checks:
         elif marks.any() and not new.any():
             self.known |= ndi.binary_dilation(marks, iterations=NEW)
         self.valid_looks += 1
-        any_score = any(value is not None for value in scores.values())
-        if any_score:
-            self.scored_looks += 1
-        if (any_score and len(self._alignments) < len(ALIGN_LOOKS)
-                and self.scored_looks in ALIGN_LOOKS):
-            try:
-                found = calibration.measure_alignment(self.job, done, image, hidden)
-            except Exception:
-                found = None
-            if found:
-                self._alignments.append(found)
-                self.alignment = calibration.combine_alignments(self._alignments)
-        return Look(time, done, image, hidden, scores, gone, skipped, marks, failed, strange)
+        return Look(time, done, image, hidden, scores, gone, skipped, marks, failed, strange,
+                    unclear)
