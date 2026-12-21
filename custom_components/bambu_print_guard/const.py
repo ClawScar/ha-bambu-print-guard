@@ -22,6 +22,7 @@ PAUSE_OPTIONS = {
 }
 
 EVENT_ALERT = f"{DOMAIN}_alert"
+EVENT_NOTIFICATION_ACTION = "mobile_app_notification_action"
 PLATFORMS = ["binary_sensor", "sensor"]
 
 # Optional calibration files in <config>/bambu_print_guard/ override the built-in P1S

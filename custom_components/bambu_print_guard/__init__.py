@@ -17,6 +17,7 @@ from .const import (
     CONF_NOTIFY_SERVICE,
     CONF_SERIAL,
     DOMAIN,
+    EVENT_NOTIFICATION_ACTION,
     PLATFORMS,
 )
 
@@ -69,6 +70,9 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     manager.start()
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_NOTIFICATION_ACTION, manager.handle_notification_action)
+    )
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     _LOGGER.info(
         "Bambu Print Guard gestartet für %s (%s)", data[CONF_SERIAL], data[CONF_HOST]
