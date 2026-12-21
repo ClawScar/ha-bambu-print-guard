@@ -20,6 +20,5 @@ jobs:
           git config user.email "noreply@freebuff.com"
           git rm -q tmp-change.patch .github/workflows/tmp-apply.yml
           git add -A
-          git commit -m "Do not report a fallen part while camera alignment is unclear" -m "🤖 Generated with Freebuff
-Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git commit -m "Do not report a fallen part while camera alignment is unclear" -m "$(printf '🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>')"
           git push
