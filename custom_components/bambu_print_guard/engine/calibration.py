@@ -17,8 +17,10 @@ from scipy import ndimage as ndi
 
 from . import compare
 
-ALIGN_REACH = 6  # px searched either side of an expected edge
+ALIGN_REACH = 10  # px searched either side of an expected edge
 ALIGN_OK = 5.0  # px systematic offset that still counts as aligned
+ALIGN_FIT = 2.0  # px leftover misfit of a plain shift that still counts as one
+ALIGN_USE = 10.0  # px largest offset the checks correct for (the search reach)
 MIN_EDGES = 12  # outline pixels needed to measure an offset
 MAX_PACK = 64 << 20  # bytes: refuse absurdly large calibration packs
 PACK_NAMES = ("camera.json", "toolhead-library.npz", "alignment.json")
@@ -81,6 +83,23 @@ def measure_alignment(job, layer, image, hidden, reach=ALIGN_REACH):
         "edges": int(seen.sum()),
         "ok": bool(shift <= ALIGN_OK and score >= 0.5),
     }
+
+
+def usable_offset(items):
+    """The (dx, dy) in pixels to move the expected outlines by, from a print's camera
+    alignment measurements: the median of those that fit a plain image shift well. A
+    different camera mount shifts the whole picture a little; correcting that keeps a
+    healthy print from scoring low. (0, 0) until at least two measurements agree."""
+    good = [x for x in items if x and x.get("score", 0) >= 0.5
+            and x.get("shift", ALIGN_USE + 1) <= ALIGN_USE
+            and x.get("residual", ALIGN_FIT + 1) <= ALIGN_FIT]
+    if len(good) < 2:
+        return 0.0, 0.0
+    dx = float(np.median([x["offset_x"] for x in good]))
+    dy = float(np.median([x["offset_y"] for x in good]))
+    if max(max(abs(x["offset_x"] - dx), abs(x["offset_y"] - dy)) for x in good) > 2.5:
+        return 0.0, 0.0
+    return dx, dy
 
 
 def combine_alignments(items):
