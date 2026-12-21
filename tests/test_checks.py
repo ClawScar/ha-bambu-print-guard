@@ -99,6 +99,28 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(toolpath.plain_names({1: "a.stl", 2: "a.stl", 3: "b"}),
                          {1: "a", 2: "a 2", 3: "b"})
 
+    def test_unlabeled_skirt_is_drawn_without_an_error(self):
+        # Bambu Studio puts a skirt outside every object. It has no label, and a job
+        # with it must still be drawn instead of ending in "Prüfungsfehler".
+        text = "\n".join([
+            "G90", "M83", "; Z_HEIGHT: 0.20",
+            "; layer num/total_layer_count: 1/10",
+            "; FEATURE: Skirt", "; LINE_WIDTH: 0.42", "; LAYER_HEIGHT: 0.2",
+            "G1 X92 Y112 F3000", "G1 X172 Y112 E0.5",
+            "; printing object tower.stl id:11 copy 0",
+            "; start printing object, unique label id: 11",
+            "; FEATURE: Outer wall", "; LINE_WIDTH: 0.42", "; LAYER_HEIGHT: 0.2",
+            "G1 X100 Y120 F30000", "G1 X116 Y120 E0.5",
+            "G1 X116 Y136 E0.5", "G1 X100 Y136 E0.5", "G1 X100 Y120 E0.5",
+            "; stop printing object, unique label id: 11",
+        ]) + "\n"
+        job = Job(text, Camera.load(ROOT / "custom_components" / "bambu_print_guard" /
+                                     "cameras" / "p1s.json"))
+        self.assertIn("unlabeled", job.parts)
+        self.assertEqual(job._label_of["unlabeled"], -1)
+        scene = job.scene(1)
+        self.assertIn("tower", scene)
+
     def test_a_layer_takes_as_long_as_its_moves(self):
         m = moves.Moves(self.text).layer(50)
         xy, reached = moves.in_time(m)

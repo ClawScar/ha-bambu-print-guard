@@ -67,11 +67,11 @@ class Job:
         """text: the job's G-code (toolpath.read_text)."""
         self.tp, self.path, self.cam = toolpath.parse(text), moves.Moves(text), cam
         self.names = dict(self.tp.objects)  # label ID: name
+        part = self.tp.layer > 0  # not the start G-code's purge line
+        self.names[-1] = LOOSE if self.names else WHOLE
         self._label_of: dict[str, int] = {}
         for label, name in self.names.items():
             self._label_of.setdefault(name, label)
-        part = self.tp.layer > 0  # not the start G-code's purge line
-        self.names[-1] = LOOSE if self.names else WHOLE
         shell = self.tp.feature_mask(*SHELL)
         self.shell = self.tp.select(part & (shell if shell.any() else True))
         held = self.shell.feature_mask(*SUPPORTS)
