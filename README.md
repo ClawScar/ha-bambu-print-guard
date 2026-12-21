@@ -160,6 +160,73 @@ Ein Kalibrierdruck mit dem Originalprojekt ist damit nicht mehr erforderlich.
 Attribute am Status-Sensor: `task`, `layer`, `layers`, `failed_parts`, `part_scores`,
 `filament_out_of_place`, `gcode_source`, `calibration`, `last_alert`.
 
+## Dashboard-Karte
+
+Eine fertige Karte liegt in [`docs/dashboard-card.yaml`](docs/dashboard-card.yaml). Sie
+nutzt nur eingebaute Home-Assistant-Karten und braucht keine Zusatzintegration. Sie zeigt
+Druckauftrag, Schicht, Status, Teilwert und G-Code-Quelle. Bei einem Alarm erscheint das
+letzte Alarmbild; ein Tippen öffnet die Alarmseite.
+
+So einfügen: Dashboard → Bearbeiten → Karte hinzufügen → **Manuell** → YAML einfügen.
+
+```yaml
+type: vertical-stack
+cards:
+  - type: markdown
+    content: |
+      {% set verdict = 'sensor.bambu_print_guard_verdict' %}
+      {% set task = state_attr(verdict, 'task') %}
+      {% set layer = state_attr(verdict, 'layer') %}
+      {% set layers = state_attr(verdict, 'layers') %}
+      {% set failed = state_attr(verdict, 'failed_parts') %}
+      {% set message = state_attr(verdict, 'message') %}
+      {% set alert = state_attr(verdict, 'last_alert') %}
+      {% if task %}
+      **Druck:** {{ task }}
+      {% endif %}
+      {% if layer is not none %}
+      **Schicht:** {{ layer }}{% if layers is not none %} / {{ layers }}{% endif %}
+      {% endif %}
+      {% if not task and layer is none %}
+      Kein Druckauftrag aktiv.
+      {% endif %}
+      {% if failed %}
+      **Umgefallene Teile:** {{ failed | join(', ') }}
+      {% endif %}
+      {% if message %}
+      **Hinweis:** {{ message }}
+      {% endif %}
+      {% if alert %}
+      **Letzter Alarm:** {{ as_timestamp(alert.time) | timestamp_custom('%d.%m. %H:%M') }} – {{ alert.message }}
+      {% endif %}
+  - type: entities
+    title: Bambu Print Guard
+    entities:
+      - entity: binary_sensor.bambu_print_guard_problem
+        name: Fehler erkannt
+      - entity: sensor.bambu_print_guard_verdict
+        name: Status
+      - entity: sensor.bambu_print_guard_lowest_part_score
+        name: Niedrigster Teilwert
+      - entity: sensor.bambu_print_guard_g_code_source
+        name: G-Code-Quelle
+  - type: conditional
+    conditions:
+      - entity: binary_sensor.bambu_print_guard_problem
+        state: "on"
+    card:
+      type: picture
+      image: /bambu_print_guard/latest.jpg
+      alt_text: Letztes Alarmbild
+      tap_action:
+        action: url
+        url_path: /bambu_print_guard/latest.html
+```
+
+Bei mehreren eingerichteten Druckern vergibt Home Assistant an weitere Entitäten eine
+Nummer, zum Beispiel `sensor.bambu_print_guard_verdict_2`. Dann die Entitäten in der Karte
+anpassen.
+
 ## Alarme
 
 Bei jedem Alarm passiert Folgendes:
