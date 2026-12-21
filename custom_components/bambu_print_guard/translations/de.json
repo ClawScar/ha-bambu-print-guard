@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Bambu Print Guard",
-        "description": "Verbinde einen Bambu Lab P1S, der im Bambu-Cloud-Modus bleibt. Der Wächter liest Status und Cloud-Downloadlink über lokales MQTT (Port 8883) und holt den G-Code über lokales FTPS (Port 990), mit dem Cloud-Link als Rückfallebene. Er pausiert oder stoppt Drucke nicht.",
+        "description": "Verbinde einen Bambu Lab P1S, der im Bambu-Cloud-Modus bleibt. Der Wächter liest Status und Cloud-Downloadlink über lokales MQTT (Port 8883) und holt den G-Code über lokales FTPS (Port 990), mit dem Cloud-Link als Rückfallebene. Er stoppt Drucke nie. Eine Pause je Fehlerart lässt sich in den Optionen einschalten.",
         "data": {
           "host": "IP-Adresse des Druckers",
           "serial": "Seriennummer",
@@ -34,6 +34,7 @@
         "title": "Bambu Print Guard – Optionen",
         "menu_options": {
           "settings": "Einstellungen",
+          "pause": "Pausieren bei Fehlern",
           "calibration": "Kalibrierung"
         }
       },
@@ -48,6 +49,22 @@
           "notify_service": "Zum Beispiel notify.mobile_app_dein_telefon, genau wie unter Entwicklerwerkzeuge → Aktionen. Das notify. davor darf auch weggelassen werden. Leer lassen für nur die interne Benachrichtigung in Home Assistant.",
           "camera_entity": "Kamera-Entität, die den Drucker bereits anzeigt, zum Beispiel von ha-bambulab. Leer lassen, um die ha-bambulab-Kamera dieses Druckers automatisch zu erkennen. Ohne Entität oder ohne Bild öffnet der Wächter eine eigene Kamerastream-Verbindung auf Port 6000.",
           "access_code": "Leer lassen, um den gespeicherten Zugangscode zu behalten. Nur eintragen, wenn sich der Zugangscode des Druckers geändert hat."
+        }
+      },
+      "pause": {
+        "title": "Pausieren bei Fehlern",
+        "description": "Lege fest, bei welchen Alarmen der Drucker pausieren soll. Die Auswahl gilt ab sofort, auch während eines laufenden Drucks. Der Drucker nimmt diesen Befehl nur an, wenn er lokale Steuerung erlaubt (je nach Firmware zum Beispiel LAN-Only-Modus mit Entwicklermodus). Sonst steht im Alarm, dass die Pause nicht geklappt hat.",
+        "data": {
+          "pause_on_part_failed": "Pause, wenn ein Teil umfällt",
+          "pause_on_filament_out_of_place": "Pause, wenn Filament an falscher Stelle liegt",
+          "pause_on_printer_error": "Pause, wenn der Drucker einen Fehler meldet",
+          "pause_on_error": "Pause, wenn die Prüfung gestört ist"
+        },
+        "data_description": {
+          "pause_on_part_failed": "Sendet einmal je Druck einen Pause-Befehl, wenn ein Teil als umgefallen gemeldet wird. Aus: nur Alarm.",
+          "pause_on_filament_out_of_place": "Sendet einmal je Druck einen Pause-Befehl, wenn Filament an einer verbotenen Stelle gefunden wird. Aus: nur Alarm.",
+          "pause_on_printer_error": "Sendet einmal je Druck einen Pause-Befehl, wenn der Drucker einen neuen Fehlercode meldet. Aus: nur Alarm.",
+          "pause_on_error": "Sendet einmal je Druck einen Pause-Befehl, wenn die Bildprüfung wegen eines Fehlers stoppen muss. Aus: nur Alarm."
         }
       },
       "calibration": {

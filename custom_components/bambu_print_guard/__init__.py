@@ -24,6 +24,9 @@ _LOGGER = logging.getLogger(__name__)
 
 
 async def _async_update_listener(hass: "HomeAssistant", entry: "ConfigEntry") -> None:
+    manager = getattr(entry, "runtime_data", None)
+    if manager is not None and not manager.needs_reload():
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

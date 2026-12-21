@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Bambu Print Guard",
-        "description": "Connect a Bambu Lab P1S that stays in Bambu cloud mode. The guard reads status and the cloud download link over local MQTT (port 8883) and fetches the G-code over local FTPS (port 990), with the cloud link as a fallback. It does not pause or stop prints.",
+        "description": "Connect a Bambu Lab P1S that stays in Bambu cloud mode. The guard reads status and the cloud download link over local MQTT (port 8883) and fetches the G-code over local FTPS (port 990), with the cloud link as a fallback. It never stops prints. A pause for each error type can be switched on in the options.",
         "data": {
           "host": "Printer IP address",
           "serial": "Serial number",
@@ -34,6 +34,7 @@
         "title": "Bambu Print Guard options",
         "menu_options": {
           "settings": "Settings",
+          "pause": "Pause on errors",
           "calibration": "Calibration"
         }
       },
@@ -48,6 +49,22 @@
           "notify_service": "For example notify.mobile_app_your_phone, exactly as shown under Developer tools → Actions. The notify. in front is optional. Leave empty to use only the persistent notification inside Home Assistant.",
           "camera_entity": "Camera entity that already shows the printer, for example from ha-bambulab. Leave empty to detect the ha-bambulab camera of this printer automatically. If no entity is set or it delivers no image, the guard opens its own camera connection on port 6000.",
           "access_code": "Leave empty to keep the saved access code. Enter a new one only when the printer's access code changed."
+        }
+      },
+      "pause": {
+        "title": "Pause on errors",
+        "description": "Choose for which alerts the printer should pause. The choice applies at once, also during a running print. The printer only accepts this command when it allows local control (for example LAN-only mode with developer mode, depending on firmware); otherwise the alert says that the pause failed.",
+        "data": {
+          "pause_on_part_failed": "Pause when a part falls over",
+          "pause_on_filament_out_of_place": "Pause when filament is out of place",
+          "pause_on_printer_error": "Pause when the printer reports an error",
+          "pause_on_error": "Pause when the check fails"
+        },
+        "data_description": {
+          "pause_on_part_failed": "Sends one pause command for this print when a part is reported as fallen over. Off: alert only.",
+          "pause_on_filament_out_of_place": "Sends one pause command for this print when filament is found where none should be. Off: alert only.",
+          "pause_on_printer_error": "Sends one pause command for this print when the printer reports a new error code. Off: alert only.",
+          "pause_on_error": "Sends one pause command for this print when the image check has to stop because of an error. Off: alert only."
         }
       },
       "calibration": {

@@ -18,6 +18,7 @@ from .const import (
     CONF_NOTIFY_SERVICE,
     CONF_SERIAL,
     DOMAIN,
+    PAUSE_OPTIONS,
 )
 from .local import AuthError, SerialMismatch, probe
 
@@ -123,7 +124,7 @@ class BambuPrintGuardOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         return self.async_show_menu(
             step_id="init",
-            menu_options=["settings", "calibration"],
+            menu_options=["settings", "pause", "calibration"],
         )
 
     async def async_step_settings(self, user_input=None):
@@ -185,6 +186,21 @@ class BambuPrintGuardOptionsFlow(config_entries.OptionsFlow):
             }
         )
         return self.async_show_form(step_id="settings", data_schema=schema, errors=errors)
+
+    async def async_step_pause(self, user_input=None):
+        current = self.config_entry.options
+        if user_input is not None:
+            options = {**current}
+            for key in PAUSE_OPTIONS.values():
+                options[key] = bool(user_input.get(key, False))
+            return self.async_create_entry(title="", data=options)
+        schema = vol.Schema(
+            {
+                vol.Optional(key, default=bool(current.get(key, False))): bool
+                for key in PAUSE_OPTIONS.values()
+            }
+        )
+        return self.async_show_form(step_id="pause", data_schema=schema)
 
     def _calibration_summary(self) -> str:
         from .engine.calibration import ALIGN_OK, load_alignment
