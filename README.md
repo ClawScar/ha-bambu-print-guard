@@ -128,8 +128,11 @@ zeigt unter `calibration`, was gerade verwendet wird (`camera`: `default_p1s` od
 
 Bei jedem Druck vergleicht die Integration die erwarteten Umrisse mit dem Kamerabild und
 misst einen möglichen Versatz in Pixeln (`calibration.alignment`). Der Abgleich ist
-normalerweise „ok“. Bei einem deutlichen Versatz kann er in den Optionen übernommen
-werden; er wird dann als `shift_u`/`shift_v` in `camera.json` gespeichert.
+normalerweise „ok“. Ein gemessener Versatz bis 10 Pixel, der gut zu einer reinen
+Bildverschiebung passt, wird ab der zweiten passenden Messung **automatisch** für die
+Teil-Prüfung genutzt. So führen leicht andere Kamerahalterungen nicht zu falschen
+„Teil umgefallen“-Alarmen. Zusätzlich kann der Versatz in den Optionen dauerhaft in
+`camera.json` übernommen werden (`shift_u`/`shift_v`).
 
 ### Optionen → Kalibrierung
 
@@ -293,9 +296,11 @@ action:
 
 ### Kamera-Abgleich
 
-- Der Abgleich wird nur bei gültigen Prüfbildern 12, 30 und 60 gemessen. Dafür
-  müssen genug erwartete Umrisse sichtbar sein (mindestens 12 Randpunkte mit
-  Kontrast). Sonst bleibt der Wert leer.
+- Der Abgleich wird ab der ersten Schicht mit bewertbaren Umrissen bei den
+  Prüfbildern 1, 2, 3, 12, 30 und 60 gemessen. Dafür müssen genug erwartete Umrisse
+  sichtbar sein (mindestens 12 Randpunkte mit Kontrast). Sonst bleibt der Wert leer.
+  Für die automatische Korrektur müssen zwei Messungen gut zusammenpassen (gleicher
+  Versatz, Restfehler höchstens 2 Pixel, Versatz höchstens 10 Pixel).
 - „In Ordnung“ gilt bei einem Versatz bis 5 Pixel und einem Wert ab 0,5. Ob diese
   Grenzen und das Vorzeichen des Versatzes auf einem echten P1S stimmen, ist nicht
   geprüft.
@@ -349,8 +354,10 @@ action:
 - Fällt ein Teil, bevor 8 gute Prüfungen vorliegen (in den ersten etwa 80 Sekunden ab
   Schicht 10 oder nach einer Pause), erkennt die Teil-Prüfung es nicht als umgefallen.
   Die Prüfung auf Filament an falscher Stelle kann es weiterhin melden.
-- Der Kamera-Abgleich wird bei den gültigen Prüfungen 12, 30 und 60 gemessen, also
-  etwa 2, 5 und 10 Minuten ab Schicht 10.
+- Der Kamera-Abgleich wird bei den ersten drei Prüfungen mit bewertbaren Umrissen
+  sowie bei den Prüfungen 12, 30 und 60 gemessen, also etwa 2, 5 und 10 Minuten ab
+  Schicht 10. Ein gemessener Versatz wird ab der zweiten passenden Messung für die
+  Teil-Prüfung genutzt.
 
 ## Entwicklung und Tests
 
