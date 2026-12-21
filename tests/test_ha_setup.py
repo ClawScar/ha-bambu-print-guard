@@ -27,6 +27,10 @@ from custom_components.bambu_print_guard.const import (  # noqa: E402
     CONF_CAMERA_ENTITY,
     CONF_HOST,
     CONF_NOTIFY_SERVICE,
+    CONF_PAUSE_CHECK_ERROR,
+    CONF_PAUSE_FILAMENT,
+    CONF_PAUSE_PART_FAILED,
+    CONF_PAUSE_PRINTER_ERROR,
     CONF_SERIAL,
     DOMAIN,
 )
@@ -147,6 +151,36 @@ async def test_setup_entities_options_and_unload(hass, fakes):
     assert entry.options[CONF_NOTIFY_SERVICE] == "mobile_app_test"
     await wait_state(hass, "sensor.bambu_print_guard_verdict", "watching")
     assert hass.states.get("binary_sensor.bambu_print_guard_problem") is not None
+
+    # Pause checkboxes: saved at once and the running manager is kept.
+    manager_before = entry.runtime_data
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "pause"}
+    )
+    assert result["type"] == FlowResultType.FORM and result["step_id"] == "pause"
+    fields = {getattr(key, "schema", key) for key in result["data_schema"].schema}
+    assert {
+        CONF_PAUSE_PART_FAILED,
+        CONF_PAUSE_FILAMENT,
+        CONF_PAUSE_PRINTER_ERROR,
+        CONF_PAUSE_CHECK_ERROR,
+    } <= fields
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_PAUSE_PART_FAILED: True,
+            CONF_PAUSE_FILAMENT: False,
+            CONF_PAUSE_PRINTER_ERROR: False,
+            CONF_PAUSE_CHECK_ERROR: True,
+        },
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_PAUSE_PART_FAILED] is True
+    assert entry.options[CONF_PAUSE_CHECK_ERROR] is True
+    await hass.async_block_till_done()
+    await wait_state(hass, "sensor.bambu_print_guard_verdict", "watching")
+    assert entry.runtime_data is manager_before
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

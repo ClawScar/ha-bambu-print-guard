@@ -19,6 +19,7 @@ import pytest
 pytest.importorskip("homeassistant")
 
 from custom_components.bambu_print_guard import fetch, local, manager  # noqa: E402
+from custom_components.bambu_print_guard.const import CONF_PAUSE_PART_FAILED  # noqa: E402
 from custom_components.bambu_print_guard.engine import Camera, Job  # noqa: E402
 
 import stand_in  # noqa: E402
@@ -137,9 +138,9 @@ async def wait_for(predicate, timeout=45.0, what="condition"):
     raise AssertionError(f"timeout waiting for {what}")
 
 
-def make_manager(hass, there, tmp_path, camera_entity=""):
+def make_manager(hass, there, tmp_path, camera_entity="", options=None):
     coord = FakeCoordinator()
-    entry = SimpleNamespace(entry_id="entry1", data={}, options={})
+    entry = SimpleNamespace(entry_id="entry1", data={}, options=dict(options or {}))
     mgr = manager.PrintGuardManager(
         hass, entry, coord, host="127.0.0.1", serial=stand_in.SERIAL,
         access_code=stand_in.CODE, notify_service="notify.mobile_app_test",
@@ -236,6 +237,61 @@ def test_part_failure_alerts_without_pausing(tmp_path, socket_enabled):
             await wait_for(lambda: (coord.data or {}).get("verdict") == "finished",
                            what="finished state")
             assert coord.data["problem"] is False
+        finally:
+            await asyncio.get_running_loop().run_in_executor(None, mgr.stop)
+            there.stop()
+
+    asyncio.run(scenario())
+
+
+def test_part_failure_pauses_when_pause_option_is_on(tmp_path, socket_enabled):
+    async def scenario():
+        hass = FakeHass()
+        crt, key = CERT
+        there = stand_in.StandIn(
+            crt, key,
+            dict(gcode_state="PREPARE", stg_cur=1, layer_num=0, total_layer_num=LAYERS,
+                 subtask_name="Two posts", gcode_file="", print_error=0, hms=[], s_obj=[]),
+            None, {"/Two posts.gcode.3mf": JOB},
+        )
+        job = Job(TEXT, Camera.load(str(CAMERA)))
+        good, bad = frames_for(job, (), 2), frames_for(job, ["post"], 2)
+        cam = Rotator(good)
+        there.still = cam
+        mgr, coord = make_manager(
+            hass, there, tmp_path, options={CONF_PAUSE_PART_FAILED: True}
+        )
+        mgr.start()
+        try:
+            await wait_for(lambda: coord.data and coord.data["verdict"] == "watching",
+                           what="checks ready")
+            there.state.update(gcode_state="RUNNING", stg_cur=0, layer_num=100)
+            there.change(gcode_state="RUNNING", stg_cur=0, layer_num=100)
+            await wait_for(
+                lambda: (coord.data or {}).get("looks", 0) >= 9
+                and ((coord.data or {}).get("scores") or {}).get("post", 0) > 80,
+                what="8 good looks",
+            )
+            cam.frames = bad
+            await wait_for(lambda: (coord.data or {}).get("verdict") == "part_failed",
+                           what="part failure alert")
+            await wait_for(
+                lambda: any(m.get("print", {}).get("command") == "pause"
+                            for m in there.heard),
+                what="pause command",
+            )
+            await wait_for(
+                lambda: any(c[0] == "notify" and c[1] == "mobile_app_test"
+                            for c in hass.services.calls),
+                what="notify service call",
+            )
+            payload = next(c for c in hass.services.calls if c[0] == "notify")[2]
+            assert "Teil steht nicht mehr: post" in payload["message"]
+            assert "automatisch pausiert" in payload["message"]
+            event = next(e for e in hass.bus.events
+                         if e[0] == "bambu_print_guard_alert")[1]
+            assert event["type"] == "part_failed" and event["paused"] is True
+            assert coord.data["last_alert"]["paused"] is True
         finally:
             await asyncio.get_running_loop().run_in_executor(None, mgr.stop)
             there.stop()
