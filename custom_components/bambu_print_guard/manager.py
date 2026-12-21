@@ -14,6 +14,7 @@ import json
 import logging
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +51,7 @@ GONE = 300.0  # seconds without the printer during a print before an alert
 CAMERA_ENTITY_RETRY = 60.0  # seconds before an unusable camera entity is tried again
 ALERT_FILE = "latest.jpg"
 ALERT_PAGE = "latest.html"
+PENDING_PAUSE = 1800.0  # seconds a notification button stays usable
 DEFAULT_CAMERA = Path(__file__).resolve().parent / "cameras" / "p1s.json"
 
 KIND_TITLES = {
@@ -135,6 +137,8 @@ class PrintGuardManager:
         self._last_connected = time.time()
         self._gone_told = False
         self._prev_status: str | None = None
+        self._action_base = f"{DOMAIN}_{entry.entry_id}"
+        self._pending_pause: dict[str, dict[str, Any]] = {}
         self._entry_settings = self._current_entry_settings()
 
     def _current_entry_settings(self) -> tuple[str, str, str]:
@@ -793,6 +797,139 @@ class PrintGuardManager:
 
     # ------------------------------------------------------------------ alerts
 
+    def handle_notification_action(self, event: Any) -> None:
+        """React to a button in a Companion app notification (runs on the HA loop)."""
+        action = str((getattr(event, "data", None) or {}).get("action") or "")
+        prefixes = (
+            f"{self._action_base}_pause_",
+            f"{self._action_base}_confirm_",
+            f"{self._action_base}_cancel_",
+        )
+        if not action.startswith(prefixes):
+            return
+        try:
+            self.hass.async_create_task(self._async_notification_action(action))
+        except Exception:
+            _LOGGER.exception("Benachrichtigungsaktion konnte nicht verarbeitet werden")
+
+    def pause_from_notification(self) -> tuple[bool, str]:
+        """Pause the current print after the user confirmed a notification button."""
+        try:
+            status = self._printer.state().get("status")
+        except Exception as error:
+            return False, f"Der Druckerzustand konnte nicht gelesen werden ({type(error).__name__})."
+        if status == "pause":
+            return True, "Der Druck ist bereits pausiert."
+        if status != "running":
+            return False, "Es läuft gerade kein Druck, der pausiert werden kann."
+        try:
+            ok, reason = self._printer.pause()
+        except Exception as error:
+            return False, f"Die Pause hat nicht geklappt ({type(error).__name__}: {error})."
+        if ok:
+            _LOGGER.info("Druck über Benachrichtigung pausiert")
+            return True, "Der Druck wurde pausiert."
+        _LOGGER.warning("Pause über Benachrichtigung fehlgeschlagen: %s", reason)
+        detail = f" ({reason})" if reason else ""
+        return False, f"Die Pause hat nicht geklappt{detail}. Bitte im Bambu Handy pausieren oder abbrechen."
+
+    def _new_pause_action(self, data: dict[str, Any], image: str | None, tag: str) -> str:
+        now = time.monotonic()
+        for key in [k for k, v in self._pending_pause.items() if v["expires"] < now]:
+            self._pending_pause.pop(key, None)
+        rid = uuid.uuid4().hex[:16]
+        self._pending_pause[rid] = {
+            "task": data.get("task") or "Druck",
+            "image": image,
+            "tag": tag,
+            "expires": now + PENDING_PAUSE,
+        }
+        return f"{self._action_base}_pause_{rid}"
+
+    async def _async_notification_action(self, action: str) -> None:
+        now = time.monotonic()
+        pause_prefix = f"{self._action_base}_pause_"
+        confirm_prefix = f"{self._action_base}_confirm_"
+        cancel_prefix = f"{self._action_base}_cancel_"
+        if action.startswith(pause_prefix):
+            rid = action[len(pause_prefix):]
+            info = self._pending_pause.get(rid)
+            if info is None or info["expires"] < now:
+                self._pending_pause.pop(rid, None)
+                return
+            await self._async_send_pause_confirmation(rid, info)
+        elif action.startswith(confirm_prefix):
+            rid = action[len(confirm_prefix):]
+            info = self._pending_pause.pop(rid, None)
+            if info is None or info["expires"] < now:
+                return
+            ok, message = await self.hass.async_add_executor_job(self.pause_from_notification)
+            await self._async_send_pause_result(info, ok, message)
+        elif action.startswith(cancel_prefix):
+            rid = action[len(cancel_prefix):]
+            self._pending_pause.pop(rid, None)
+
+    async def _async_send_pause_confirmation(self, rid: str, info: dict[str, Any]) -> None:
+        if not self.notify_service or not self.hass.services.has_service("notify", self.notify_service):
+            return
+        task = info.get("task") or "Druck"
+        extra: dict[str, Any] = {
+            "group": DOMAIN,
+            "tag": info.get("tag") or f"{DOMAIN}_{self.entry.entry_id}",
+            "actions": [
+                {"action": f"{self._action_base}_confirm_{rid}", "title": "Ja, pausieren"},
+                {"action": f"{self._action_base}_cancel_{rid}", "title": "Abbrechen"},
+            ],
+        }
+        if info.get("image"):
+            extra["image"] = info["image"]
+            extra["clickAction"] = f"/{DOMAIN}/{ALERT_PAGE}"
+        payload = {
+            "title": f"{ALERT_TITLE}: Wirklich pausieren?",
+            "message": f"Druck „{task}“ wirklich pausieren?",
+            "data": extra,
+        }
+        try:
+            await self.hass.services.async_call(
+                "notify", self.notify_service, payload, blocking=False
+            )
+        except Exception:
+            _LOGGER.exception("Bestätigungsnachricht konnte nicht gesendet werden")
+
+    async def _async_send_pause_result(
+        self, info: dict[str, Any], ok: bool, message: str
+    ) -> None:
+        title = f"{ALERT_TITLE}: {'Pause' if ok else 'Pause nicht möglich'}"
+        try:
+            await self.hass.services.async_call(
+                "persistent_notification",
+                "create",
+                {
+                    "title": title,
+                    "message": message,
+                    "notification_id": f"{DOMAIN}_{self.entry.entry_id}_pause",
+                },
+                blocking=False,
+            )
+        except Exception:
+            _LOGGER.exception("Interne Pausen-Benachrichtigung fehlgeschlagen")
+        if not self.notify_service or not self.hass.services.has_service("notify", self.notify_service):
+            return
+        payload = {
+            "title": title,
+            "message": message,
+            "data": {
+                "group": DOMAIN,
+                "tag": info.get("tag") or f"{DOMAIN}_{self.entry.entry_id}",
+            },
+        }
+        try:
+            await self.hass.services.async_call(
+                "notify", self.notify_service, payload, blocking=False
+            )
+        except Exception:
+            _LOGGER.exception("Pausen-Benachrichtigung über notify.%s fehlgeschlagen", self.notify_service)
+
     def _save_alert_image(
         self, session: PrintSession, look: Any, title: str, message: str = ""
     ) -> str | None:
@@ -959,10 +1096,14 @@ class PrintGuardManager:
         if self.notify_service:
             if self.hass.services.has_service("notify", self.notify_service):
                 payload: dict[str, Any] = {"title": title, "message": message}
-                extra: dict[str, Any] = {"group": DOMAIN}
+                tag = f"{DOMAIN}_{self.entry.entry_id}"
+                extra: dict[str, Any] = {"group": DOMAIN, "tag": tag}
                 if image:
                     extra["image"] = image
                     extra["clickAction"] = f"/{DOMAIN}/{ALERT_PAGE}"
+                if data.get("type") in PAUSE_OPTIONS and not data.get("paused"):
+                    action = self._new_pause_action(data, image, tag)
+                    extra["actions"] = [{"action": action, "title": "Pausieren"}]
                 payload["data"] = extra
                 try:
                     await self.hass.services.async_call(
