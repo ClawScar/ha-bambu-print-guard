@@ -143,20 +143,77 @@ class Reports(Service):
         self.state: dict[str, Any] = {}
         self.up, self.lock = threading.Event(), threading.Condition()
         self.projects: list[dict[str, Any]] = []
+        self.topic = f"device/{printer.serial}/"
+        self._out = threading.Lock()
+        self._sock: ssl.SSLSocket | None = None
+        self._seq = 0
+        self._packet_id = 0
+        self._waiting: dict[str, threading.Event] = {}
+        self._answers: dict[str, dict[str, Any]] = {}
 
     def lost(self) -> None:
         self.up.clear()
+        with self._out:
+            self._sock = None
         with self.lock:
             self.state = {}
+            for event in self._waiting.values():
+                event.set()
         self.printer.wake.set()
 
-    def talk(self, sock: ssl.SSLSocket) -> None:
-        def publish(message: dict[str, Any]) -> None:
-            _send(sock, 0x30, _text(topic + "request") + json.dumps(message).encode())
+    def _write(self, kind: int, body: bytes = b"") -> None:
+        with self._out:
+            sock = self._sock
+            if sock is None:
+                raise OSError("the printer closed the connection")
+            _send(sock, kind, body)
 
-        topic = f"device/{self.printer.serial}/"
-        _send(
-            sock,
+    def _publish(self, message: dict[str, Any]) -> None:
+        self._write(0x30, _text(self.topic + "request") + json.dumps(message).encode())
+
+    def pause(self, timeout: float = 4.0) -> tuple[bool, str]:
+        """Ask the printer to pause. Returns (accepted, reason)."""
+        if not self.up.is_set():
+            return False, "keine Verbindung zum Drucker"
+        with self.lock:
+            self._seq += 1
+            seq = str(self._seq)
+            self._packet_id = (self._packet_id % 65535) + 1
+            packet = self._packet_id
+            event = threading.Event()
+            self._waiting[seq] = event
+        message = {"print": {"sequence_id": seq, "command": "pause", "param": ""}}
+        try:
+            with self._out:
+                sock = self._sock
+                if sock is None:
+                    raise OSError("the printer closed the connection")
+                payload = (
+                    _text(self.topic + "request") + struct.pack(">H", packet)
+                    + json.dumps(message).encode()
+                )
+                _send(sock, 0x32, payload)
+        except OSError as error:
+            with self.lock:
+                self._waiting.pop(seq, None)
+            return False, str(error) or "Senden fehlgeschlagen"
+        event.wait(timeout)
+        with self.lock:
+            self._waiting.pop(seq, None)
+            answer = self._answers.pop(seq, None)
+        if answer is None:
+            return False, "keine Antwort vom Drucker"
+        result = str(answer.get("result") or "").lower()
+        if result == "success":
+            return True, ""
+        reason = str(answer.get("reason") or answer.get("result") or "abgelehnt")
+        return False, reason
+
+    def talk(self, sock: ssl.SSLSocket) -> None:
+        topic = self.topic
+        with self._out:
+            self._sock = sock
+        self._write(
             0x10,
             _text("MQTT") + b"\x04\xc2" + struct.pack(">H", 2 * KEEPALIVE)
             + _text(f"print-guard-{uuid.uuid4().hex[:12]}")
@@ -175,16 +232,16 @@ class Reports(Service):
                 if quiet > 2 * KEEPALIVE:
                     raise OSError("the printer stopped answering") from None
                 if quiet > KEEPALIVE and not asked:
-                    _send(sock, 0xC0)  # a ping
+                    self._write(0xC0)  # a ping
                     asked = True
             while (packet := self.packet(data)) is not None:
                 kind, body, data = packet
                 if kind >> 4 == 2:  # the answer to the login
                     if body[1]:
                         raise AuthError("the printer turned down the access code")
-                    _send(sock, 0x82, b"\x00\x01" + _text(topic + "report") + b"\x00")
+                    self._write(0x82, b"\x00\x01" + _text(topic + "report") + b"\x00")
                 elif kind >> 4 == 9:  # subscribed: ask for everything once
-                    publish(dict(pushing=dict(sequence_id="0", command="pushall")))
+                    self._publish(dict(pushing=dict(sequence_id="0", command="pushall")))
                 elif kind >> 4 == 3:
                     n = 2 + struct.unpack(">H", body[:2])[0] + (2 if kind & 6 else 0)
                     try:
@@ -216,6 +273,15 @@ class Reports(Service):
                     del self.projects[:-PROJECTS_KEPT]
                     self.lock.notify_all()
                 self.printer.wake.set()
+            return
+        if p.get("command") == "pause" and "result" in p:
+            seq = str(p.get("sequence_id", ""))
+            with self.lock:
+                event = self._waiting.get(seq)
+                if event is not None:
+                    self._answers[seq] = dict(p)
+                    event.set()
+            self.printer.wake.set()
             return
         with self.lock:
             if p.get("command") == "push_status":
@@ -437,6 +503,14 @@ class Printer:
               project: dict[str, Any] | None) -> tuple[bytes, str]:
         """Get the job's file: FTPS first, then the cloud link. Raises FetchError."""
         return Fetcher(lambda: Files(self)).fetch(task, gcode_file, local_name, layers, project)
+
+    def pause(self, timeout: float = 4.0) -> tuple[bool, str]:
+        """Ask the printer to pause. Returns (accepted, reason)."""
+        with self.lock:
+            link = self.reports
+        if link is None or not link.up.is_set():
+            return False, "keine Verbindung zum Drucker"
+        return link.pause(timeout)
 
     def close(self) -> None:
         with self.lock:
