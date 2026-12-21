@@ -1,6 +1,7 @@
 """Watch the printer, fetch the job's G-code, run the checks without AI, and alert.
 
-No pause or stop is sent to the printer. Alerts go out as a persistent notification, as a
+A pause is sent to the printer only for the alert kinds that are switched on in the
+options. No stop is ever sent. Alerts go out as a persistent notification, as a
 Companion app notification through the configured ``notify`` service, and as the
 ``bambu_print_guard_alert`` event.
 """
@@ -22,7 +23,17 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from . import local
-from .const import ALERT_QUIET, ALERT_TITLE, CONF_CALIBRATE_NEXT, DOMAIN, EVENT_ALERT
+from .const import (
+    ALERT_QUIET,
+    ALERT_TITLE,
+    CONF_ACCESS_CODE,
+    CONF_CALIBRATE_NEXT,
+    CONF_CAMERA_ENTITY,
+    CONF_NOTIFY_SERVICE,
+    DOMAIN,
+    EVENT_ALERT,
+    PAUSE_OPTIONS,
+)
 from .coordinator import initial_snapshot
 from .fetch import FetchError, plate_hint, read_job_text
 
@@ -73,6 +84,7 @@ class PrintSession:
     last_strange_alert: float = 0.0
     last_alert: dict[str, Any] | None = None
     paused: bool = False
+    pause_done: set[str] = field(default_factory=set)
     marks: bool = False
     scores: dict[str, float | None] = field(default_factory=dict)
     min_score: float | None = None
@@ -123,6 +135,21 @@ class PrintGuardManager:
         self._last_connected = time.time()
         self._gone_told = False
         self._prev_status: str | None = None
+        self._entry_settings = self._current_entry_settings()
+
+    def _current_entry_settings(self) -> tuple[str, str, str]:
+        options = getattr(self.entry, "options", None) or {}
+        data = getattr(self.entry, "data", None) or {}
+        code = str(options.get(CONF_ACCESS_CODE) or data.get(CONF_ACCESS_CODE) or "").strip()
+        notify = str(options.get(CONF_NOTIFY_SERVICE) or "").strip()
+        if notify.startswith("notify."):
+            notify = notify[len("notify."):]
+        camera = str(options.get(CONF_CAMERA_ENTITY) or "").strip()
+        return code, notify, camera
+
+    def needs_reload(self) -> bool:
+        """Only connection and notification settings need a reload; pause options do not."""
+        return self._current_entry_settings() != self._entry_settings
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -457,6 +484,7 @@ class PrintGuardManager:
             with self._lock:
                 session.alerted_failed.clear()
                 session.marks = False
+                session.pause_done.clear()
             _LOGGER.info("Druck nach Pause fortgesetzt: %s", session.task)
         codes = [c for c in (s.get("error"), *(x.strip() for x in (s.get("health") or "").split(","))) if c]
         with self._lock:
@@ -466,8 +494,9 @@ class PrintGuardManager:
             session.told_codes.update(codes)
             self._emit_alert(
                 session, "printer_error",
-                f"Drucker meldet einen Fehler ({', '.join(new)}). Bitte den Druck prüfen.",
+                f"Drucker meldet einen Fehler ({', '.join(new)}).",
                 s.get("layer"),
+                status=status,
             )
 
     def _finish_session(self, status: str, s: dict[str, Any]) -> None:
@@ -653,6 +682,7 @@ class PrintGuardManager:
                 self._emit_alert(
                     session, "error",
                     f"Die Prüfung wurde wegen eines Fehlers beendet ({type(error).__name__}: {error}).",
+                    status=s.get("status"),
                 )
                 self._publish(self._snapshot(s))
                 return
@@ -746,18 +776,18 @@ class PrintGuardManager:
         if failed_now:
             self._emit_alert(
                 session, "part_failed",
-                f"Teil steht nicht mehr: {', '.join(failed_now)}. Bitte den Druck prüfen und im "
-                "Bambu Handy pausieren oder abbrechen.",
+                f"Teil steht nicht mehr: {', '.join(failed_now)}.",
                 look,
+                status=s.get("status"),
             )
         if look.strange and now - session.last_strange_alert >= ALERT_QUIET:
             with self._lock:
                 session.last_strange_alert = now
             self._emit_alert(
                 session, "filament_out_of_place",
-                "Filament an einer Stelle erkannt, an der keines sein sollte. Bitte den Druck "
-                "prüfen und im Bambu Handy pausieren oder abbrechen.",
+                "Filament an einer Stelle erkannt, an der keines sein sollte.",
                 look,
+                status=s.get("status"),
             )
         self._publish(self._snapshot(s, now))
 
@@ -807,6 +837,45 @@ class PrintGuardManager:
         tmp.write_text(page, encoding="utf-8")
         tmp.replace(target)
 
+    def _pause_for_alert(
+        self, session: PrintSession, kind: str, status: str | None
+    ) -> tuple[str, bool]:
+        """Send one pause for an enabled alert kind. Returns (note, paused)."""
+        with self._lock:
+            if kind in session.pause_done:
+                return "", False
+            session.pause_done.add(kind)
+        if status is None:
+            try:
+                status = self._printer.state().get("status")
+            except Exception:
+                _LOGGER.debug("Druckerzustand vor der Pause nicht lesbar", exc_info=True)
+                status = None
+        if status == "pause":
+            return "Der Druck ist bereits pausiert.", False
+        if status != "running":
+            _LOGGER.info("Automatische Pause nicht gesendet: Druckstatus ist %s", status)
+            return "", False
+        try:
+            ok, reason = self._printer.pause()
+        except Exception as error:
+            _LOGGER.exception("Automatische Pause konnte nicht gesendet werden")
+            ok, reason = False, f"{type(error).__name__}: {error}"
+        if ok:
+            _LOGGER.info("Druck nach Alarm %s pausiert: %s", kind, session.task)
+            return (
+                "Der Druck wurde automatisch pausiert. Bitte prüfen und im Bambu Handy "
+                "fortsetzen oder abbrechen.",
+                True,
+            )
+        _LOGGER.warning("Automatische Pause nach Alarm %s fehlgeschlagen: %s", kind, reason)
+        detail = f" ({reason})" if reason else ""
+        return (
+            f"Die automatische Pause hat nicht geklappt{detail}. Bitte im Bambu Handy "
+            "pausieren oder abbrechen.",
+            False,
+        )
+
     def _emit_alert(
         self,
         session: PrintSession,
@@ -814,16 +883,30 @@ class PrintGuardManager:
         message: str,
         look: Any = None,
         layer: int | None = None,
+        status: str | None = None,
     ) -> None:
         """Send one alert through HA. Safe to call from any manager thread."""
         if self._stop.is_set():
             return
+        paused = False
+        key = PAUSE_OPTIONS.get(kind)
+        if key is not None:
+            options = getattr(self.entry, "options", None) or {}
+            if options.get(key):
+                note, paused = self._pause_for_alert(session, kind, status)
+            else:
+                note = "Bitte den Druck prüfen und im Bambu Handy pausieren oder abbrechen."
+            if note:
+                message = f"{message.rstrip()} {note}"
         title = f"{ALERT_TITLE}: {KIND_TITLES.get(kind, 'Hinweis')}"
         alert_look = look if look is not None else getattr(session, "last_look", None)
         image = self._save_alert_image(session, alert_look, title, message)
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
         with self._lock:
-            session.last_alert = {"type": kind, "message": message, "time": stamp, "image": image}
+            session.last_alert = {
+                "type": kind, "message": message, "time": stamp, "image": image,
+                "paused": paused,
+            }
             data = {
                 "type": kind,
                 "title": title,
@@ -836,6 +919,7 @@ class PrintGuardManager:
                 "image": image,
                 "time": stamp,
                 "entry_id": self.entry.entry_id,
+                "paused": paused,
             }
         _LOGGER.warning("%s: %s", title, message)
         try:
