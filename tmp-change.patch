@@ -1,0 +1,332 @@
+--- a/README.md
++++ b/README.md
+@@ -130,9 +130,11 @@
+ misst einen möglichen Versatz in Pixeln (`calibration.alignment`). Der Abgleich ist
+ normalerweise „ok“. Ein gemessener Versatz bis 10 Pixel, der gut zu einer reinen
+ Bildverschiebung passt, wird ab der zweiten passenden Messung **automatisch** für die
+-Teil-Prüfung genutzt. So führen leicht andere Kamerahalterungen nicht zu falschen
+-„Teil umgefallen“-Alarmen. Zusätzlich kann der Versatz in den Optionen dauerhaft in
+-`camera.json` übernommen werden (`shift_u`/`shift_v`).
++Teil-Prüfung genutzt. Solange der Abgleich nicht sauber passt, gilt die Lage als unklar:
++Die Teil-Prüfung bewertet die Umrisse nicht und löst keinen „Teil umgefallen“-Alarm
++aus. Der Status zeigt dann den Hinweis „Kamera-Abgleich unklar“. Zusätzlich kann der
++Versatz in den Optionen dauerhaft in `camera.json` übernommen werden
++(`shift_u`/`shift_v`).
+ 
+ ### Optionen → Kalibrierung
+ 
+@@ -301,9 +303,13 @@
+   sichtbar sein (mindestens 12 Randpunkte mit Kontrast). Sonst bleibt der Wert leer.
+   Für die automatische Korrektur müssen zwei Messungen gut zusammenpassen (gleicher
+   Versatz, Restfehler höchstens 2 Pixel, Versatz höchstens 10 Pixel).
+-- „In Ordnung“ gilt bei einem Versatz bis 5 Pixel und einem Wert ab 0,5. Ob diese
+-  Grenzen und das Vorzeichen des Versatzes auf einem echten P1S stimmen, ist nicht
+-  geprüft.
++- „In Ordnung“ gilt bei einem Versatz bis 5 Pixel, einem Wert ab 0,5 und einem
++  Restfehler bis 2 Pixel. Ob diese Grenzen und das Vorzeichen des Versatzes auf einem
++  echten P1S stimmen, ist nicht geprüft.
++- Die Teil-Prüfung bewertet nur, wenn der Abgleich sauber passt oder der gemessene
++  Versatz automatisch korrigiert wird. Sonst bleiben die Teilwerte leer, frühere Werte
++  werden verworfen und es gibt keinen „Teil umgefallen“-Alarm. Auch ein wirklich
++  umgefallenes Teil wird in dieser Zeit nicht gemeldet.
+ - Der Versatz wird **nicht automatisch** übernommen. Jedes Übernehmen in den
+   Optionen addiert den Wert erneut auf `shift_u`/`shift_v` in `camera.json`. Bei
+   Bedarf die Datei sichern oder löschen und neu messen.
+--- a/custom_components/bambu_print_guard/manager.py
++++ b/custom_components/bambu_print_guard/manager.py
+@@ -88,6 +88,7 @@
+     paused: bool = False
+     pause_done: set[str] = field(default_factory=set)
+     marks: bool = False
++    part_unclear: bool = False
+     scores: dict[str, float | None] = field(default_factory=dict)
+     min_score: float | None = None
+     looks: int = 0
+@@ -345,7 +346,10 @@
+                 message = "Drucker meldet: " + ", ".join(session.error_codes)
+             else:
+                 verdict = "watching"
+-                message = ""
++                message = (
++                    "Kamera-Abgleich unklar: Die Teile werden nicht bewertet."
++                    if session.part_unclear else ""
++                )
+             problem = verdict in (
+                 "part_failed", "filament_out_of_place", "printer_error", "gcode_unavailable", "error"
+             )
+@@ -361,6 +365,7 @@
+                 "scores": dict(session.scores),
+                 "looks": session.looks,
+                 "marks": session.marks,
++                "part_unclear": session.part_unclear,
+                 "message": message,
+                 "last_alert": session.last_alert,
+                 "connected": s.get("status") is not None,
+@@ -767,6 +772,7 @@
+             session.marks = bool(look.marks.any())
+             session.scores = scores
+             session.min_score = min_score
++            session.part_unclear = bool(getattr(look, "unclear", False))
+             session.looks += 1
+             if failed_now:
+                 session.alerted_failed.update(failed_now)
+--- a/custom_components/bambu_print_guard/coordinator.py
++++ b/custom_components/bambu_print_guard/coordinator.py
+@@ -27,6 +27,7 @@
+         "scores": {},
+         "looks": 0,
+         "marks": False,
++        "part_unclear": False,
+         "message": "",
+         "last_alert": None,
+         "connected": False,
+--- a/custom_components/bambu_print_guard/sensor.py
++++ b/custom_components/bambu_print_guard/sensor.py
+@@ -79,6 +79,7 @@
+             "layers": data.get("layers"),
+             "failed_parts": data.get("failed_parts", []),
+             "part_scores": data.get("scores", {}),
++            "part_unclear": data.get("part_unclear", False),
+             "filament_out_of_place": data.get("marks", False),
+             "message": data.get("message", ""),
+             "gcode_source": data.get("source"),
+--- a/custom_components/bambu_print_guard/engine/calibration.py
++++ b/custom_components/bambu_print_guard/engine/calibration.py
+@@ -81,18 +81,23 @@
+         "residual": round(residual, 2),
+         "score": round(score, 3),
+         "edges": int(seen.sum()),
+-        "ok": bool(shift <= ALIGN_OK and score >= 0.5),
++        "ok": bool(shift <= ALIGN_OK and score >= 0.5 and residual <= ALIGN_FIT),
+     }
+ 
+ 
++def _plain_shifts(items):
++    """Measurements that fit a plain image shift well."""
++    return [x for x in items if x and x.get("score", 0) >= 0.5
++            and x.get("shift", ALIGN_USE + 1) <= ALIGN_USE
++            and x.get("residual", ALIGN_FIT + 1) <= ALIGN_FIT]
++
++
+ def usable_offset(items):
+     """The (dx, dy) in pixels to move the expected outlines by, from a print's camera
+     alignment measurements: the median of those that fit a plain image shift well. A
+     different camera mount shifts the whole picture a little; correcting that keeps a
+     healthy print from scoring low. (0, 0) until at least two measurements agree."""
+-    good = [x for x in items if x and x.get("score", 0) >= 0.5
+-            and x.get("shift", ALIGN_USE + 1) <= ALIGN_USE
+-            and x.get("residual", ALIGN_FIT + 1) <= ALIGN_FIT]
++    good = _plain_shifts(items)
+     if len(good) < 2:
+         return 0.0, 0.0
+     dx = float(np.median([x["offset_x"] for x in good]))
+@@ -102,6 +107,34 @@
+     return dx, dy
+ 
+ 
++def checked_offset(items):
++    """The (dx, dy) in pixels to score the parts with, or None while the camera
++    alignment is not clean.
++
++    Clean means at least one measurement fits a plain image shift well and the expected
++    outlines sit close to the camera image after the automatic correction. While the
++    alignment is not clean, the part check must not judge: shifted outlines would look
++    like a fallen part. None is the unclear state.
++    """
++    good = _plain_shifts(items)
++    if not good:
++        return None
++    dx, dy = usable_offset(items)
++    if dx or dy:  # the automatic correction is in use
++        last = good[-1]
++        if np.hypot(last["offset_x"] - dx, last["offset_y"] - dy) <= ALIGN_OK:
++            return dx, dy
++        return None
++    # No correction in use: the raw outlines themselves must sit close and agree.
++    if max(x["shift"] for x in good) > ALIGN_OK:
++        return None
++    mx = float(np.median([x["offset_x"] for x in good]))
++    my = float(np.median([x["offset_y"] for x in good]))
++    if max(max(abs(x["offset_x"] - mx), abs(x["offset_y"] - my)) for x in good) > 2.5:
++        return None
++    return 0.0, 0.0
++
++
+ def combine_alignments(items):
+     """One summary from several measurements of one print."""
+     items = [x for x in items if x]
+@@ -121,7 +154,8 @@
+         "score": round(score, 3),
+         "edges": last.get("edges", 0),
+         "count": len(items),
+-        "ok": bool(shift <= ALIGN_OK and score >= 0.5),
++        "ok": bool(shift <= ALIGN_OK and score >= 0.5
++                   and last.get("residual", ALIGN_FIT + 1) <= ALIGN_FIT),
+     }
+ 
+ 
+--- a/custom_components/bambu_print_guard/engine/checks.py
++++ b/custom_components/bambu_print_guard/engine/checks.py
+@@ -40,6 +40,7 @@
+     marks: np.ndarray  # pixels that are out of place
+     failed: set = field(default_factory=set)  # parts that failed with this still
+     strange: bool = False  # something new out of place has held for HOLD stills
++    unclear: bool = False  # outlines visible, but the camera alignment is not clean
+ 
+     @property
+     def problem(self):
+@@ -105,10 +106,29 @@
+         hidden = self.toolhead(image, layer, skip, elapsed)
+         if hidden is None:  # the toolhead is away, and the bed may be lowered
+             return None
+-        scores = part_check.score(
+-            self.job, done, image, hidden, calibration.usable_offset(self._alignments)
+-        )
+-        failed = self.parts.add(scores, skipped)
++        offset = calibration.checked_offset(self._alignments)
++        raw = part_check.score(self.job, done, image, hidden, offset or (0.0, 0.0))
++        scoreable = any(value is not None for value in raw.values())
++        if scoreable:
++            self.scored_looks += 1
++        if (scoreable and len(self._alignments) < len(ALIGN_LOOKS)
++                and self.scored_looks in ALIGN_LOOKS):
++            try:
++                found = calibration.measure_alignment(self.job, done, image, hidden)
++            except Exception:
++                found = None
++            if found:
++                self._alignments.append(found)
++                self.alignment = calibration.combine_alignments(self._alignments)
++        if offset is None:
++            # Not a clean camera alignment: shifted outlines must not read as a fallen
++            # part. Treat the part view as unclear and forget earlier part scores.
++            self.parts.restart()
++            scores, failed = {}, set()
++        else:
++            scores = raw
++            failed = self.parts.add(scores, skipped)
++        unclear = offset is None and scoreable
+         gone = frozenset(self.parts.failed) | skipped
+         marks = self.finder.add(image, done, hidden, gone)
+         # What was reported moves down with the plate, or hangs from the toolhead, so
+@@ -122,16 +142,5 @@
+         elif marks.any() and not new.any():
+             self.known |= ndi.binary_dilation(marks, iterations=NEW)
+         self.valid_looks += 1
+-        any_score = any(value is not None for value in scores.values())
+-        if any_score:
+-            self.scored_looks += 1
+-        if (any_score and len(self._alignments) < len(ALIGN_LOOKS)
+-                and self.scored_looks in ALIGN_LOOKS):
+-            try:
+-                found = calibration.measure_alignment(self.job, done, image, hidden)
+-            except Exception:
+-                found = None
+-            if found:
+-                self._alignments.append(found)
+-                self.alignment = calibration.combine_alignments(self._alignments)
+-        return Look(time, done, image, hidden, scores, gone, skipped, marks, failed, strange)
++        return Look(time, done, image, hidden, scores, gone, skipped, marks, failed, strange,
++                    unclear)
+--- a/custom_components/bambu_print_guard/engine/part_check.py
++++ b/custom_components/bambu_print_guard/engine/part_check.py
+@@ -65,5 +65,5 @@
+         return new
+ 
+     def restart(self):
+-        """Forget the scores, after a pause."""
++        """Forget the scores, after a pause or while the camera alignment is unclear."""
+         self.last.clear()
+--- a/tests/test_checks.py
++++ b/tests/test_checks.py
+@@ -268,10 +268,60 @@
+         self.assertEqual(found, [])
+         self.assertAlmostEqual(c.alignment["offset_x"], 6.0, delta=1.0)
+         self.assertGreater(min(last.scores.values()), 0.9)
+-        # Without the correction, the same scene stays borderline.
++        # Without a measurement, the same scene is unclear, not a fallen part.
+         with mock.patch.object(checks_mod.calibration, "measure_alignment", return_value=None):
+             look = self.checks().add(self.shifted_still(100, 6, 0), 0, 100, "running", "printing")
+-        self.assertLess(max(look.scores.values()), 0.8)
++        self.assertTrue(look.unclear)
++        self.assertEqual(look.scores, {})
++        self.assertEqual(look.failed, set())
++
++    def test_shifted_outlines_without_clean_alignment_are_unclear_not_fallen(self):
++        # The outlines sit 6 px off and the alignment cannot be measured. Scores would
++        # be low, but the guard treats this as an unclear camera alignment and never
++        # reports a fallen part.
++        with mock.patch.object(checks_mod.calibration, "measure_alignment", return_value=None):
++            c, found, unclear = self.checks(), [], []
++            for i in range(30):
++                layer = 100 + i // 2
++                look = c.add(self.shifted_still(layer, 6, 0), i, layer, "running", "printing")
++                found += list(look.failed)
++                unclear.append(look.unclear)
++        self.assertEqual(found, [])
++        self.assertTrue(all(unclear))
++        self.assertIsNone(c.alignment)
++
++    def test_a_fallen_part_is_unclear_while_alignment_cannot_be_measured(self):
++        # Even a truly missing part is not reported as fallen while the alignment is
++        # not clean; the state stays unclear.
++        with mock.patch.object(checks_mod.calibration, "measure_alignment", return_value=None):
++            c, found, unclear = self.checks(), [], []
++            for i in range(30):
++                gone = ["post"] if i >= 12 else []
++                look = c.add(self.still(99 + i // 10, gone), i, 100 + i // 10,
++                             "running", "printing")
++                found += list(look.failed)
++                unclear.append(look.unclear)
++        self.assertEqual(found, [])
++        self.assertTrue(all(unclear))
++
++    def test_an_unresolved_offset_is_unclear_until_the_correction_applies(self):
++        # One measurement of a 6 px offset is not enough for the automatic correction.
++        # Looks before the correction apply count as unclear; from the second matching
++        # measurement on the outlines are shifted by the offset and scored normally.
++        found_offset = {"time": "2026-01-01T00:00:00", "offset_x": 6.0, "offset_y": 0.0,
++                        "shift": 6.0, "residual": 0.5, "score": 1.0, "edges": 20,
++                        "ok": False}
++        with mock.patch.object(checks_mod.calibration, "measure_alignment",
++                               return_value=found_offset):
++            c, looks = self.checks(), []
++            for i in range(12):
++                layer = 100 + i // 2
++                looks.append(c.add(self.shifted_still(layer, 6, 0), i, layer,
++                                   "running", "printing"))
++        self.assertEqual([x.unclear for x in looks[:2]], [True, True])
++        self.assertFalse(any(x.unclear for x in looks[2:]))
++        self.assertEqual([n for x in looks for n in x.failed], [])
++        self.assertGreater(min(looks[-1].scores.values()), 0.9)
+ 
+     def test_small_patches_are_dropped(self):
+         held = np.zeros((50, 80), bool)
+--- a/tests/test_calibration.py
++++ b/tests/test_calibration.py
+@@ -70,6 +70,25 @@
+         self.assertAlmostEqual(combined["offset_x"], found["offset_x"], places=2)
+         self.assertIsNone(calibration.combine_alignments([None]))
+ 
++    def test_checked_offset_is_none_until_alignment_is_clean(self):
++        def measurement(x=0.0, y=0.0, residual=0.5, score=1.0):
++            return {"offset_x": x, "offset_y": y, "shift": float(np.hypot(x, y)),
++                    "residual": residual, "score": score}
++
++        self.assertIsNone(calibration.checked_offset([]))
++        self.assertEqual(calibration.checked_offset([measurement()]), (0.0, 0.0))
++        # A poor fit or too little outline seen is not a clean alignment.
++        self.assertIsNone(calibration.checked_offset([measurement(residual=3.0)]))
++        self.assertIsNone(calibration.checked_offset([measurement(score=0.3)]))
++        self.assertIsNone(calibration.checked_offset([measurement(11.0, 0.0)]))
++        # A large offset stays unclear until two matching measurements correct it.
++        self.assertIsNone(calibration.checked_offset([measurement(6.0, 0.0)]))
++        self.assertEqual(calibration.checked_offset([measurement(6.0, 0.0),
++                                                     measurement(6.0, 0.0)]), (6.0, 0.0))
++        # Measurements that do not agree are unclear, even when each is near zero.
++        self.assertIsNone(calibration.checked_offset(
++            [measurement(5.0, 0.0), measurement(5.0, 0.0), measurement(1.0, 0.0)]))
++
+     def test_export_apply_and_import_pack(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             root = Path(tmp)

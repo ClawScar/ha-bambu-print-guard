@@ -1,0 +1,25 @@
+name: Apply pending change
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/tmp-apply.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply pending change
+        run: |
+          git apply --whitespace=nowarn tmp-change.patch
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git rm -q tmp-change.patch .github/workflows/tmp-apply.yml
+          git add -A
+          git commit -m "Do not report a fallen part while camera alignment is unclear" -m "🤖 Generated with Freebuff
+Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push
