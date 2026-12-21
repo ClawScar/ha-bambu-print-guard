@@ -61,10 +61,12 @@ class ChecksTest(unittest.TestCase):
     def setUp(self):
         self.rng = np.random.default_rng(1)
 
-    def still(self, layer, gone=(), strand=False):
+    def still(self, layer, gone=(), strand=False, guide=False):
         """A picture of the print once a layer is done."""
         a = np.full((*self.shape, 3), (70, 62, 50), float)
         a[self.job.body(layer, gone)] = (215, 220, 230)
+        if guide:  # a fixed bright plate guide at the rear corner, same pixels each still
+            a[295:345, 500:540] = (215, 220, 230)
         if strand:
             a[500:504, 600:740] = (215, 220, 230)
         a += self.rng.normal(0, 4, self.shape)[..., None]
@@ -227,6 +229,25 @@ class ChecksTest(unittest.TestCase):
         self.assertIsNone(c.add(clean, 2, 100, "running", "heating"))
         self.assertIsNone(c.add(clean, 3, 100, "running", "printing"))
         self.assertIsNotNone(c.add(self.still(100), 4, 101, "running", "printing"))
+
+    def test_a_fixed_plate_guide_is_not_filament(self):
+        # A bright plate guide stays at the same image spot while the bed moves; it must
+        # not be reported as filament, and a real strand must still be reported.
+        for strand in (False, True):
+            c, found = self.checks(), []
+            for layer in range(2, 10):
+                c.add(self.still(layer - 1, guide=True), layer, layer, "running", "printing")
+            for i in range(32):
+                layer = 100 + i // 2
+                look = c.add(self.still(layer - 1, guide=True, strand=strand and i >= 10),
+                             i, layer, "running", "printing")
+                if look is not None:
+                    found += [look] * look.strange
+            with self.subTest(strand=strand):
+                self.assertEqual(len(found), int(strand))
+                if strand:
+                    self.assertGreater(found[0].marks[501:503, 605:735].mean(), 0.9)
+                    self.assertFalse((found[0].marks[295:345, 500:540]).any())
 
     def test_small_patches_are_dropped(self):
         held = np.zeros((50, 80), bool)

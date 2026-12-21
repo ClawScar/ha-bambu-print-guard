@@ -17,7 +17,8 @@ no longer expected, so one that only shifted shows up whole.
 
 The search runs on half-size stills and masks, which are four times smaller. It needs
 filament brighter than the plate. It was tested with white filament on the textured plate
-only.
+only. Bright objects that stay at the same image spot while the bed moves, such as a
+plate guide attached to the printer, are learned in the first layers and left out.
 """
 import math
 
@@ -45,6 +46,9 @@ MARGIN_H = max(1, MARGIN // HALF)  # the same margins at half size
 AREA_H = max(1, -(-AREA // (HALF * HALF)))  # a patch of AREA pixels at half size
 LONG_H = max(1, -(-LONG // HALF))
 CORE_H = max(1, -(-CORE // (HALF * HALF)))
+FIXED = 0.72  # share of the filament's brightness a fixed bright object must reach
+FIXED_MIN = 110.0  # gray level below which a pixel is not a fixed bright object
+FIXED_GROW = 2  # px at half size around what was learned as fixed
 
 
 def _small(image):
@@ -98,6 +102,7 @@ class Finder:
         self._w = None
         self._geo_key = None
         self._geo_body = self._geo_core = self._geo_near = None
+        self.fixed = self._fixed_seen = None
 
     def space(self, h):
         """Pixels that look into the space over the plate, from the nozzle's plane down h
@@ -174,15 +179,44 @@ class Finder:
             self._geo_near = ndi.binary_dilation(body, iterations=MARGIN_H)
         return self._geo_body, self._geo_core, self._geo_near
 
+    def _learn_fixed(self, a, body, hidden_h):
+        """Remember bright pixels that stay at the same image spot while the bed moves:
+        things attached to the printer, such as a plate guide, never filament on the plate."""
+        inside = ndi.binary_erosion(body, iterations=1) & ~hidden_h
+        if inside.sum() < 8:
+            inside = body & ~hidden_h
+        if inside.sum() < 8:
+            return
+        filament = float(np.median(a[inside].mean(-1)))
+        if filament < FIXED_MIN:
+            return
+        threshold = max(FIXED_MIN, FIXED * filament)
+        free = ~ndi.binary_dilation(body, iterations=MARGIN_H) & ~ndi.binary_dilation(
+            hidden_h, iterations=MARGIN_H)
+        bright = (a.mean(-1) >= threshold) | ~free
+        if self.fixed is None:
+            self.fixed, self._fixed_seen = bright.copy(), free.copy()
+        else:
+            self.fixed &= bright
+            self._fixed_seen |= free
+
+    def fixed_mask(self):
+        """Half-size pixels that are part of a fixed bright object, or None."""
+        if self.fixed is None:
+            return None
+        mask = self.fixed & self._fixed_seen
+        return ndi.binary_dilation(mask, iterations=FIXED_GROW) if mask.any() else None
+
     def seed(self, image, layer, hidden):
         """Let the online plate map learn from an early still that isn't judged yet."""
-        if not self.online:
-            return
         a = ndi.gaussian_filter(_small(image), (0.5, 0.5, 0))
         hidden_h = _small_mask(hidden, self.shape)
         body = _small_mask(self.job.body(layer), self.shape)
         near = ndi.binary_dilation(body, iterations=MARGIN_H)
         clear = ~near & ~ndi.binary_dilation(hidden_h, iterations=MARGIN_H)
+        self._learn_fixed(a, body, hidden_h)
+        if not self.online:
+            return
         h = self.job.height(layer)
         where = self.space(h)
         self.plate.observe_small(a.mean(-1), h, hidden_h, clear & where)
@@ -196,6 +230,9 @@ class Finder:
         body, core0, near = self._geometry(layer, gone)
         core = core0 & ~hidden_h
         clear = ~near & ~ndi.binary_dilation(hidden_h, iterations=MARGIN_H)
+        fixed = self.fixed_mask()
+        if fixed is not None:
+            clear &= ~fixed
         if self.empty is None:
             self.empty, self.noise = a.copy(), np.full(self.shape, 0.1, np.float32)
         h = self.job.height(layer)
@@ -233,8 +270,12 @@ class Finder:
         self.count[clear] += 1
         # Grow each patch up to the part it touches, through the margin left out above.
         into = ~body & ~hidden_h & (share > SHARE) & (lift > LIFT)
+        if fixed is not None:
+            into &= ~fixed
         if out.any():
             out = ndi.binary_dilation(out, iterations=MARGIN_H + 2, mask=into | out)
+        if fixed is not None:
+            out &= ~fixed
         if self.online:
             self.plate.observe_small(a.mean(-1), h, hidden_h, clear & where, odd=odd)
         self.marks = self._confirm(image, out, limit, filament) if out.any() else np.zeros(
